@@ -9,7 +9,7 @@ class uart1():
         self.port = port
        # self.ser = self.port_open(port)
         self.read = False
-
+        self.flag = False
     def port_open(self, port):
         try:
             self.port = port
@@ -30,18 +30,23 @@ class uart1():
                 bytesize = serial.EIGHTBITS,
             )
             ser.timeout = 1
-            
+            ser.open()
+            self.flag=True
         except:
             ser=None
-            ser.open()
+            self.flag = False
             print("not connected to uart")
         return ser
 
     def port_refresh(self):
+        if not self.flag:
+            return
         self.ser.close()
         self.ser = self.port_open(self.port)
 
     def start_read(self, filename = 'uart'+datetime.datetime.now().strftime('%d-%m-%Y_%H-%M-%S')+'.bin'):
+        if not self.flag:
+            return
         self.ser = self.port_open(self.port)
         filename = filename+datetime.datetime.now().strftime('%d-%m-%Y_%H-%M-%S')+'.bin'
         setStatus('writeFromUART', True)
@@ -52,6 +57,9 @@ class uart1():
         thread.start()
 
     def stop_read(self):
+    
+        if not self.flag:
+            return
         setStatus('writeFromUART', False)
         self.read = False
         try:
@@ -60,7 +68,8 @@ class uart1():
             pass
         
     def __read(self, filename = 'uart.bin'):
-        
+        if not self.flag:
+            return
         with(open(filename, 'wb')) as f:
             while self.read:
                 #try:

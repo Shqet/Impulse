@@ -81,13 +81,14 @@ class command_channel:
 
         # Set the ADC sampling rate
         zet230Protocol.setRateADC(np.uint16(1))
-
+        tmp = zet230_protocol()
+        tmp.update(zet230Protocol.convertSelfToBinaryString())
         # Send the command to the device and receive the response
         self.__messaging()
 
         # Return the response
         #self.__command_protocol = self.getInfo()
-        return self.__command_protocol
+        return tmp
 
     def restart(self):
         """
@@ -112,11 +113,11 @@ class command_channel:
     
     def startReadADC(self):
         self.__command_protocol = self.getInfo()
-        tmp = self.__command_protocol
+        
         self.__command_protocol = self.putInfo(self.__command_protocol, usefulDataADC=480, channelADC=15, channelDAC=0, startADC=1, startDAC=0)
         print("Команда на чтение запущена")
         self.ask = True
-        return self.tmp
+        return self.__command_protocol
 
     def waitReadADC(self):
         self.ask=False
