@@ -41,13 +41,13 @@ FolderPath_alt = "/media/pi/tt/Imp"
 os.makedirs(FolderPath, exist_ok=True)
 
 try:
-    imp_cam = Picamera(camera_number = 0, width = 800, height = 600)
+    imp_cam = Picamera(camera_number = 0, width = 800, height = 600, frame_rate = 60.0)
     imp_cam_flag = True
 except IndexError:
     imp_cam = None
     imp_cam_flag=False
 try:
-    fly_cam = Picamera(camera_number = 1, width = 800, height = 600)
+    fly_cam = Picamera(camera_number = 1, width = 800, height = 600, frame_rate = 60.0)
     fly_cam_flag = True
 except IndexError:
     fly_cam = None

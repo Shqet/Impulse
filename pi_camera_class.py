@@ -1,5 +1,5 @@
 import time
-
+from libcamera import controls
 import datetime
 import os
 from picamera2.encoders import H264Encoder
@@ -30,10 +30,13 @@ def generate_frames():
 
 
 class Picamera():
-    def __init__(self, camera_number = 0, width = 800, height = 600):
+    def __init__(self, camera_number = 0, width = 800, height = 600, frame_rate = 60.0):
         
         self.camera = Picamera2(camera_number)
         self.camera.configure(self.camera.create_preview_configuration(main={"format": 'XRGB8888', "size": (width,height)}))
+        self.camera.set_controls({"FrameRate":frame_rate})
+        #self.camera.set_controls({"AfMode": controls.AfModeEnum.Continuous})
+        
         self.camera.start()
         
         self.camera.pre_callback = self.apply_timestamp
