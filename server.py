@@ -52,8 +52,8 @@ try:
 except IndexError:
     fly_cam = None
     fly_cam_flag=False    
-    
-
+from PWM_generator import start_pwm    
+start_pwm()
 
 uart = uart1()
 @socket_.on('reboot', namespace='/test')
@@ -173,7 +173,12 @@ def mode1():
 def mode2():
     mode_off()
     
+
+    
 @socket_.on('start1', namespace='/test')
+def start1():
+    start()
+
 def start():
     print('start1 запущен')
     # try:
@@ -215,6 +220,8 @@ def start():
 
 
 @socket_.on('stop1', namespace='/test')
+def stop1():
+    stop()
 def stop():
     print('stop1 запущен')
     # try:
@@ -245,14 +252,18 @@ def stop():
 #     print(path + '/' + str(datetime.datetime.now()) + '.h264')
 #     return (index('Запись идет'))
 
+@socket_.on('start10', namespace='/test')
+def start10():
+    start()
+    time.sleep(10)
+    stop()
 
+#@app.route('/stop')
+#def stop():
+#    zet230.stopReadADC()
 
-@app.route('/stop')
-def stop():
-    zet230.stopReadADC()
-
-    print("Заканчиваем!")
-    return (index())
+#    print("Заканчиваем!")
+#    return (index())
 
 
 def getReadableByteSize(num, suffix='B') -> str:

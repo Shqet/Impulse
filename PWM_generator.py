@@ -1,27 +1,19 @@
-from gpiozero import PWMLED
+
+
+import gpiod
 from time import sleep
+import threading
 
-led = PWMLED(12)
+def start_pwm():
+    threading.Thread(target = pwm, daemon=True).start()
+    
 
-
-
-try:
-  # fade in and out forever
-  led.blink(0.097,0.003,0,0,None, True)
-  while True:
-      pass
-    #led.value = 0.97
-    #fade in
-    #for duty_cycle in range(0, 100, 1):
-    #  led.value = duty_cycle/100.0
-    #  sleep(0.05)
-
-    #fade out
-    #for duty_cycle in range(100, 0, -1):
-    #  led.value = duty_cycle/100.0
-    #  sleep(0.05)
-      
-except KeyboardInterrupt:
-  print("Stop the program and turning off the LED")
-  led.value = 0
-  pass
+def pwm():
+    chip = gpiod.Chip('gpiochip4')
+    zet_nut1 = chip.get_line(12)
+    zet_nut1.request(consumer = "LED", type = gpiod.LINE_REQ_DIR_OUT)
+    while True:
+        zet_nut1.set_value(1)
+        sleep(0.097)
+        zet_nut1.set_value(0)
+        sleep(0.003)

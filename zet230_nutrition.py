@@ -1,15 +1,7 @@
 
-from time import sleep
-#GPIO.setwarnings(False)
-#GPIO.setmode(GPIO.BCM)
-#GPIO.setup(4, GPIO.OUT)
-
 import gpiod
 from time import sleep
-#GPIO.setwarnings(False)
-#GPIO.setmode(GPIO.BCM)
-#GPIO.setup(4, GPIO.OUT)
-#GPIO.setup(17, GPIO.OUT)
+
 
 chip = gpiod.Chip('gpiochip4')
 zet_nut = chip.get_line(4)

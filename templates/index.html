@@ -14,7 +14,7 @@
     <p>
 
       <p>
-
+    <button id = "start_recording1" type="button" onclick="start_record_10()">10s record</button>
     <button id = "start_recording" type="button" onclick="start_record()">Начать запись</button>
       <button id = "stop_recording" type="button" onclick="stop_record()">Остановить запись</button>
       <button id = "mode1" type="button" onclick="mode1()">Uмм</button>
@@ -22,6 +22,23 @@
     <!--<button id = "reboot" type="button" onclick="reboot()">Перезагрузка</button>-->
 
     <script>
+          function start_record_10(){
+                
+                namespace = '/test';
+                var socket = io(namespace);
+<!--                $('#ZET230_recording').clear();-->
+                document.getElementById('ZET230_recording').innerHTML = 'Попытка запустить ZET230';
+                socket.emit('start10');
+      }
+            function reboot(){
+                document.getElementById("reboot").disabled = true;
+                namespace = '/test';
+                var socket = io(namespace);
+<!--                $('#ZET230_recording').clear();-->
+                <!--document.getElementById('ZET230_recording').innerHTML = 'Попытка запустить ZET230';-->
+                
+                socket.emit('reboot');
+      }
       function start_record(){
                 document.getElementById("start_recording").disabled = true;
                 namespace = '/test';
