@@ -114,7 +114,7 @@ class command_channel:
     def startReadADC(self):
         self.__command_protocol = self.getInfo()
         
-        self.__command_protocol = self.putInfo(self.__command_protocol, usefulDataADC=480, channelADC=15, channelDAC=0, startADC=1, startDAC=0)
+        self.__command_protocol = self.putInfo(self.__command_protocol, usefulDataADC=480, channelADC=3, channelDAC=0, startADC=1, startDAC=0)
         print("Команда на чтение запущена")
         self.ask = True
         return self.__command_protocol
@@ -122,10 +122,10 @@ class command_channel:
     def waitReadADC(self):
         self.ask=False
         self.__command_protocol = self.getInfo()
-        self.__command_protocol = self.putInfo(self.__command_protocol, usefulDataADC=480, channelADC=15, channelDAC=0, startADC=-1, startDAC=0)
+        self.__command_protocol = self.putInfo(self.__command_protocol, usefulDataADC=480, channelADC=3, channelDAC=0, startADC=-1, startDAC=0)
         return self.__command_protocol
 
     def stopReadADC(self):
         self.__command_protocol = self.getInfo()
-        self.__command_protocol = self.putInfo(self.__command_protocol, usefulDataADC=480, channelADC=15, channelDAC=0, startADC=0, startDAC=0)
+        self.__command_protocol = self.putInfo(self.__command_protocol, usefulDataADC=480, channelADC=3, channelDAC=0, startADC=0, startDAC=0)
         return self.__command_protocol
