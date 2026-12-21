@@ -160,7 +160,10 @@ cython_debug/
 #.idea/
 
 *.txt
+!requirements*.txt
 *.DAT
 *.bin
 *.h264
+results/
+results.zip
 
