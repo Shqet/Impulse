@@ -164,6 +164,8 @@ cython_debug/
 *.DAT
 *.bin
 *.h264
+*.avi
+*.mjpg
 results/
 results.zip
 
