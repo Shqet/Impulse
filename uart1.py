@@ -1,7 +1,7 @@
-import datetime
 import threading
 
 from global_variables import UART_BAUDRATE, UART_PORT
+from recording_files import create_recording
 from statuses import setStatus
 
 
@@ -56,8 +56,7 @@ class uart1:
                 setStatus("connectToUART", "True")
                 self.ser.flush()
                 self.ser.reset_input_buffer()
-                timestamp = datetime.datetime.now().strftime("%d-%m-%Y_%H-%M-%S_%f")
-                output = open(f"{filename}{timestamp}.bin", "xb")
+                output = create_recording(filename, "bin")
                 self._stop.clear()
                 self._thread = threading.Thread(
                     target=self._read, args=(self.ser, output), daemon=True

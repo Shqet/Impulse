@@ -1,9 +1,9 @@
-import datetime
 from pathlib import Path
 import threading
 import time
 import weakref
 
+from recording_files import create_recording
 from statuses import setStatus
 
 
@@ -116,11 +116,10 @@ class Picamera:
             try:
                 encoder = self._encoder(bitrate=10000000)
                 self.time_start = time.time()
-                timestamp = datetime.datetime.now().strftime("%d-%m-%Y_%H-%M-%S_%f")
-                filename = Path(f"{path}{timestamp}.h264")
-                filename.touch(exist_ok=False)
+                with create_recording(path, "h264") as output:
+                    filename = output.name
                 recording_attempted = True
-                self.camera.start_recording(encoder, str(filename))
+                self.camera.start_recording(encoder, filename)
                 with self._status_lock:
                     self.is_recording = True
                     self._update_statuses()

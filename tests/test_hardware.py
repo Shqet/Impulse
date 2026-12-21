@@ -3,6 +3,7 @@ import sys
 import threading
 import time
 import unittest
+from datetime import datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -26,7 +27,9 @@ class HardwareTests(unittest.TestCase):
             for module in modules:
                 importlib.import_module(module)
 
-    def test_uart_opens_only_when_recording_and_joins(self):
+    @patch("recording_files.datetime")
+    def test_uart_opens_only_when_recording_and_joins(self, clock):
+        clock.now.return_value = datetime(2024, 1, 1)
         port = MagicMock()
         received = threading.Event()
 
@@ -69,7 +72,9 @@ class HardwareTests(unittest.TestCase):
             camera.pi_camera_start("missing")
         camera.close()
 
-    def test_two_camera_statuses_follow_actual_recordings(self):
+    @patch("recording_files.datetime")
+    def test_two_camera_statuses_follow_actual_recordings(self, clock):
+        clock.now.return_value = datetime(2024, 1, 1)
         devices = [MagicMock(), MagicMock()]
         picamera = SimpleNamespace(Picamera2=MagicMock(side_effect=devices), MappedArray=MagicMock())
         encoders = SimpleNamespace(H264Encoder=MagicMock())
