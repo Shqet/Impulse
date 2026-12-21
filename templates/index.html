@@ -1,273 +1,168 @@
-<html>
-  <head>
+<!doctype html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Импульс</title>
-       <script src="{{url_for('static', filename = 'js/jquery.js')}}"></script>
-    <script src="{{url_for('static', filename = 'js/socket.io.min.js')}}"></script>
-  </head>
-  <body>
-    <!--<h4>Видео с дрона</h4>-->
-    <div class="flexbox-container" style="display:flex;">
-    <div class="main" style="flex:1;">
-   
-<img src="{{ url_for('video_feed_picamera_fly')}}"> 
- <img src="{{ url_for('video_feed_picamera_imp')}}" ,,,>
-    <p>
+    <style>
+        body { font-family: system-ui, sans-serif; margin: 2rem; color: #18252e; background: #f4f6f8; }
+        main { max-width: 1200px; margin: auto; }
+        header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+        .cameras { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(350px, 100%), 1fr)); gap: 1rem; }
+        figure { margin: 0; min-width: 0; }
+        figure img { display: block; width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #dbe1e6; }
+        figcaption { padding: .6rem 0; }
+        .actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: 1rem 0; align-items: center; }
+        button { padding: .55rem .8rem; font: inherit; cursor: pointer; }
+        button:disabled { cursor: default; }
+        dl { display: grid; grid-template-columns: max-content 1fr; gap: .35rem 1rem; }
+        dd { margin: 0; }
+        #message { color: #922c1d; min-height: 1.5em; }
+        a { color: #154f87; }
+    </style>
+    <script src="{{ url_for('static', filename='js/socket.io.min.js') }}"></script>
+</head>
+<body>
+<main>
+    <header>
+        <h1>Импульс</h1>
+        <form method="post" action="{{ url_for('logout') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit">Выйти</button>
+        </form>
+    </header>
+    <div class="cameras">
+        <figure>
+            <img src="{{ url_for('video_feed_picamera_fly') }}" alt="Камера полёта">
+            <figcaption>Камера полёта <span id="fly_cam"></span></figcaption>
+        </figure>
+        <figure>
+            <img src="{{ url_for('video_feed_picamera_imp') }}" alt="Камера импульса">
+            <figcaption>Камера импульса <span id="imp_cam"></span></figcaption>
+        </figure>
+    </div>
+    <div class="actions">
+        <button type="button" id="start_recording" data-command="start1" disabled>Начать запись</button>
+        <button type="button" id="start_recording1" data-command="start10" disabled>Запись 10 с</button>
+        <button type="button" id="stop_recording" data-command="stop1" disabled>Остановить запись</button>
+        <button type="button" id="mode1" data-command="mode1" disabled>Uмм</button>
+        <button type="button" id="mode2" data-command="mode2" disabled>Uог</button>
+        <button type="button" id="reboot" data-command="reboot" disabled>Перезагрузка</button>
+    </div>
+    <p><strong>Состояние записи</strong> <span id="state">Подключение…</span></p>
+    <p id="message" role="alert"></p>
+    <dl id="statuses"></dl>
+    <p><a href="{{ url_for('back_reports') }}">Посмотреть результаты</a></p>
+</main>
+<script>
+    const csrf = {{ csrf_token | tojson }};
+    const socket = io('/test', {auth: {csrf}});
+    const states = {
+        IDLE: 'Ожидание',
+        STARTING: 'Запуск записи',
+        RECORDING: 'Идёт запись',
+        STOPPING: 'Остановка записи',
+        ERROR: 'Ошибка'
+    };
+    const statusLabels = {
+        connectToZet230: 'Подключение к ZET230',
+        connectToPiCamera: 'Подключение к камере',
+        connectToUART: 'Подключение к UART',
+        writeFromZet230: 'Запись ZET230',
+        writeFromPiCamera: 'Запись камеры',
+        writeFromUART: 'Запись UART'
+    };
+    const controls = Array.from(document.querySelectorAll('[data-command]'));
+    let current = null;
+    let pending = false;
+    let online = false;
+    const message = document.getElementById('message');
 
-      <p>
-    <button id = "start_recording1" type="button" onclick="start_record_10()">10s record</button>
-    <button id = "start_recording" type="button" onclick="start_record()">Начать запись</button>
-      <button id = "stop_recording" type="button" onclick="stop_record()">Остановить запись</button>
-      <button id = "mode1" type="button" onclick="mode1()">Uмм</button>
-      <button id = "mode2" type="button" onclick="mode2()">Uог</button>
-    <!--<button id = "reboot" type="button" onclick="reboot()">Перезагрузка</button>-->
+    function updateControls() {
+        for (const button of controls) {
+            const allowed = button.dataset.command === 'stop1'
+                ? current?.can_stop : current?.can_start;
+            button.disabled = !socket.connected || !online || pending || !allowed;
+        }
+    }
 
-    <script>
-          function start_record_10(){
-                
-                namespace = '/test';
-                var socket = io(namespace);
-<!--                $('#ZET230_recording').clear();-->
-                document.getElementById('ZET230_recording').innerHTML = 'Попытка запустить ZET230';
-                socket.emit('start10');
-      }
-            function reboot(){
-                document.getElementById("reboot").disabled = true;
-                namespace = '/test';
-                var socket = io(namespace);
-<!--                $('#ZET230_recording').clear();-->
-                <!--document.getElementById('ZET230_recording').innerHTML = 'Попытка запустить ZET230';-->
-                
-                socket.emit('reboot');
-      }
-      function start_record(){
-                document.getElementById("start_recording").disabled = true;
-                namespace = '/test';
-                var socket = io(namespace);
-<!--                $('#ZET230_recording').clear();-->
-                document.getElementById('ZET230_recording').innerHTML = 'Попытка запустить ZET230';
-                socket.emit('start1');
-      }
-            function reboot(){
-                document.getElementById("reboot").disabled = true;
-                namespace = '/test';
-                var socket = io(namespace);
-<!--                $('#ZET230_recording').clear();-->
-                <!--document.getElementById('ZET230_recording').innerHTML = 'Попытка запустить ZET230';-->
-                
-                socket.emit('reboot');
-      }
-      function stop_record(){
-      <!--document.getElementById("stop_recording").disabled = true;-->
-          namespace = '/test';
-          var socket = io(namespace);
-<!--                $('#ZET230_recording').clear();-->
+    function showStatus(data) {
+        const previouslyHadError = current?.error;
+        current = data;
+        document.getElementById('state').textContent = states[data.state] || data.state;
+        if (data.error) message.textContent = data.error;
+        else if (previouslyHadError) message.textContent = '';
+        for (const name of ['imp_cam', 'fly_cam']) {
+            const camera = data.cameras?.[name];
+            const info = document.getElementById(name);
+            info.textContent = camera
+                ? '— ' + (camera.available ? (camera.recording ? 'запись' : 'доступна') : 'недоступна')
+                : '';
+            info.title = camera?.error || '';
+        }
+        const statuses = document.getElementById('statuses');
+        statuses.replaceChildren();
+        for (const [key, label] of Object.entries(statusLabels)) {
+            const dt = document.createElement('dt');
+            const dd = document.createElement('dd');
+            dt.textContent = label;
+            const value = String(data[key]).toLowerCase();
+            dd.textContent = value === 'true' ? 'Да' : value === 'false' ? 'Нет' : '—';
+            statuses.append(dt, dd);
+        }
+        updateControls();
+    }
 
-           document.getElementById('ZET230_recording').innerHTML = 'Попытка остановить ZET230';
-          socket.emit('stop1');
-      }
-      function mode1(){
-      tmp = document.getElementById("mode1")
-     
-          
-          namespace = '/test';
-          var socket = io(namespace);
-<!--                $('#ZET230_recording').clear();-->
+    async function refresh() {
+        try {
+            const response = await fetch({{ url_for('update_data') | tojson }}, {cache: 'no-store'});
+            if (response.status === 401) {
+                window.location.href = {{ url_for('login') | tojson }};
+                return;
+            }
+            if (!response.ok) throw new Error('Не удалось получить состояние');
+            online = true;
+            showStatus(await response.json());
+        } catch (error) {
+            online = false;
+            message.textContent = 'Нет связи с сервером';
+            updateControls();
+        } finally {
+            setTimeout(refresh, 1000);
+        }
+    }
 
-           document.getElementById('ZET230_recording').innerHTML = 'Попытка остановить ZET230';
-          socket.emit('mode1');
-      }
-      function mode2(){
-
-
-          
-          namespace = '/test';
-          var socket = io(namespace);
-<!--                $('#ZET230_recording').clear();-->
-
-           document.getElementById('ZET230_recording').innerHTML = 'Попытка остановить ZET230';
-          socket.emit('mode2');
-      }
-    </script>
-
-
-    <!--<script src="https://code.jquery.com/jquery-3.6.3.js"></script>
-    <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>-->
- 
-    <script type="text/javascript" charset="utf-8">
-        $(document).ready(function() {
-            namespace = '/test';
-            var socket = io(namespace);
-
-            socket.on('successfullyStart', function(msg) {
-<!--           $('#ZET230_recording').html("");-->
-<!--                $('#ZET230_recording').update('<br/>' + $('<div/>').text(msg.message).html());-->
-
-                 document.getElementById('ZET230_recording').innerHTML = msg.message;
-<!--                console.log(msg.message)-->
-<!--                if (cb)-->
-<!--                    cb();-->
+    for (const button of controls) {
+        button.addEventListener('click', () => {
+            if (button.dataset.command === 'reboot' && !confirm('Перезагрузить устройство?')) return;
+            pending = true;
+            message.textContent = '';
+            updateControls();
+            socket.timeout(5000).emit(button.dataset.command, {csrf}, (error, answer) => {
+                pending = false;
+                if (error) {
+                    message.textContent = 'Сервер не подтвердил команду. Проверяем состояние.';
+                } else if (!answer?.ok) {
+                    message.textContent = answer?.error || 'Команда не выполнена';
+                }
+                if (answer?.status) showStatus(answer.status);
+                updateControls();
             });
-            socket.on('successfullyStop', function(msg) {
-<!--            $('#ZET230_recording').html("");-->
-<!--                $('#ZET230_recording').update('<br/>' + $('<div/>').text(msg.message).html());-->
-               document.getElementById('ZET230_recording').innerHTML = msg.message;
-<!--                console.log(msg.message)-->
-<!--                if (cb)-->
-<!--                    cb();-->
-            });
-
-         });
-    </script>
-<div id = "ZET230_recording"></div>
-<div id="dynamic-content"  >
-<h1></h1>
-<!--     The content to be updated dynamically will be displayed here-->
-</div>
-<!--  <script>-->
-<!--function updateDynamicContent() {-->
-<!-- $.ajax({-->
-<!-- url: '/get_data',  // Flask route URL-->
-<!-- method: 'GET',-->
-<!-- dataType: 'json',-->
-<!-- success: function(data) {-->
-<!--            // Update the content with the fetched data-->
-<!-- $('#dynamic-content').text('connectToZet230: ': data.connectToZet230,-->
-<!--            "connectToPiCamera: ": data.connectToPiCamera,-->
-<!--            "connectToUART: ": data.connectToUART,-->
-
-<!--            "writeFromZet230: ": data.writeFromZet230,-->
-<!--            "writeFromPiCamera: ":data.writeFromPiCamera,-->
-<!--            "writeFromUART: ":data.writeFromUART);-->
-<!--        },-->
-<!-- error: function() {-->
-<!-- console.error('Error fetching data.');-->
-<!--        }-->
-<!--    });-->
-<!--}-->
-
-<!--// Call the update function initially and set an interval to update regularly-->
-<!--updateDynamicContent();-->
-<!--setInterval(updateDynamicContent, 5000);  // Update every 5 seconds-->
-<!--</script>-->
-<!--  <script>-->
-<!--    // JavaScript to fetch and update dynamic content-->
-<!--    setInterval(function() {-->
-<!--        fetch('/update_data')-->
-<!--            .then(response => response.text())-->
-<!--            .then(data => {-->
-<!--                document.getElementById('dynamic-content').innerHTML = data;-->
-<!--            });-->
-<!--    }, 5000); // Update every 5 seconds-->
-<!--</script>-->
-
-<!--  <script>-->
-<!--    var latest = document.getElementById('dynamic-content');-->
-<!--&lt;!&ndash;    var output = document.getElementById('output');&ndash;&gt;-->
-
-<!--    var xhr = new XMLHttpRequest();-->
-<!--    xhr.open('GET', '{{ url_for('stream_data') }}');-->
-<!--    xhr.send();-->
-<!--    var position = 0;-->
-
-<!--    function handleNewData() {-->
-<!--        var messages = xhr.responseText;-->
-<!--        messages.slice(position, -1).forEach(function(value) {-->
-<!--            latest.textContent = value;  // update the latest value in place-->
-<!--            var item = document.createElement('li');-->
-<!--            item.textContent = value;-->
-<!--&lt;!&ndash;            output.appendChild(item);&ndash;&gt;-->
-<!--        });-->
-<!--        position = messages.length - 1;-->
-<!--    }-->
-
-<!--    var timer;-->
-<!--    timer = setInterval(function() {-->
-<!--       handleNewData();-->
-<!--        if (xhr.readyState == XMLHttpRequest.DONE) {-->
-<!--            clearInterval(timer);-->
-<!--            latest.textContent = 'Done';-->
-<!--        }-->
-<!--    }, 1000);-->
-<!--</script>-->
-
-      <script>
-
-      if(typeof(EventSource)!=="undefined") {
-        var source=new EventSource("stream_data1");
-        source.onmessage=function(event) {
-        document.getElementById("dynamic-content").innerHTML = "";
-        tmp = event.data.split(';');
-        var dictionary = {};
-        var addPair = function (myKey, myValue) {
-        dictionary[myKey] = myValue;
-        };
-        var giveValue = function (myKey) {
-        return dictionary[myKey];
-        };
-
-        for (var i = 0; i < tmp.length; i++) {
-          document.getElementById("dynamic-content").innerHTML += tmp[i] + '<br/>';
-<!--          switch(tmp[i].split(':')[0]) {-->
-<!--            case 'connectToZet230':-->
-<!--              document.getElementById("dynamic-content").innerHTML += "Подключение к ZET230: "+tmp[i].split(':')[1] + '<br/>';-->
-<!--              [break]-->
-
-<!--            case 'connectToPiCamera':-->
-<!--              document.getElementById("dynamic-content").innerHTML += "Подключение к Камере: "+tmp[i].split(':')[1] + '<br/>';-->
-
-<!--              [break]-->
-<!--            case 'connectToUART':-->
-<!--              document.getElementById("dynamic-content").innerHTML += "Подключение к UART: "+tmp[i].split(':')[1] + '<br/>';-->
-
-<!--              [break]-->
-
-<!--            case 'writeFromZet230':-->
-<!--              document.getElementById("dynamic-content").innerHTML += "Чтение с ZET230: "+tmp[i].split(':')[1] + '<br/>';-->
-
-<!--              [break]-->
-<!--            case 'writeFromPiCamera':-->
-<!--              document.getElementById("dynamic-content").innerHTML += "Чтение с камеры: "+tmp[i].split(':')[1] + '<br/>';-->
-
-<!--              [break]-->
-
-<!--            case 'writeFromUART':-->
-<!--              document.getElementById("dynamic-content").innerHTML += "Чтение с UART: "+tmp[i].split(':')[1] + '<br/>';-->
-
-<!--              [break]-->
-
-
-<!--          }-->
-          addPair(tmp[i].split(':')[0], tmp[i].split(':')[1]);
-        }
-<!--        console.log(dictionary);-->
-<!--        console.log("dictionary['writeFromZet230']: "+dictionary["writeFromZet230"]);-->
-<!--        console.log("dictionary['writeFromZet230'] == 'True: ' "+dictionary["writeFromZet230"]=='True');-->
-
-        if (giveValue("writeFromZet230")=='True'){
-          document.getElementById("start_recording").disabled = true;
-          document.getElementById("stop_recording").disabled = false;
-
-        }
-        if (giveValue("writeFromZet230")=='False'){
-          document.getElementById("start_recording").disabled = false;
-          document.getElementById("stop_recording").disabled = true;
-        }
-        if (giveValue("writeFromZet230")=='Wait'){
-          document.getElementById("start_recording").disabled = true;
-          document.getElementById("stop_recording").disabled = true;
-        }
-        
-
-
-        };
-      } else {
-        document.getElementById("dynamic-content").innerHTML="Sorry, your browser does not support server-sent events...";
-      }
-    </script>
-    <p>
-    <a href="{{ url_for('back_reports') }}">Посмотреть результат</a>
-      </div>
-
-  </body>
-
+        });
+    }
+    socket.on('connect', () => {
+        message.textContent = '';
+        updateControls();
+    });
+    socket.on('disconnect', () => {
+        message.textContent = 'Соединение прервано. Подключаемся повторно.';
+        updateControls();
+    });
+    socket.on('connect_error', () => {
+        message.textContent = 'Не удалось подключить управление';
+        updateControls();
+    });
+    refresh();
+</script>
+</body>
 </html>
