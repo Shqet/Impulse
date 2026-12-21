@@ -1,18 +1,13 @@
-"""
-Описывает базовоае взаимодействие с протоколом компонента ZET230
-"""
+"""Fixed-width ZET230 packets and DAT headers."""
 
+from converted_function import (
+    convertBinaryToUint, convertBinaryToString, convertBinaryToFloatArray,
+    convertUintToBinary, convertInt16ToBinary, convertBinaryToInt16,
+)
 
-import dataclasses
-import numpy as np
-from numpy import char
+WIRE_SIZE = 1024
+DAT_HEADER_SIZE = 512
 
-from enum import Enum
-
-from converted_function import convertBinaryToUint, convertBinaryToString, \
-    convertBinaryToFloatArray, convertUintToBinary, convertInt16ToBinary, convertUint16ToBinary, convertBinaryToInt16
-
-#Отступы на которых соответствущие поля расположены в 1024 байтной строке байт
 protocol_offsets = {
     'Command': 0,
     'StartADC': 4,
@@ -31,7 +26,7 @@ protocol_offsets = {
     'ModaADC': 186,
     'RateADC': 188,
     'RateDAC': 190,
-    'UsefulDataADC':192,
+    'UsefulDataADC': 192,
     'DigitalInput': 216,
     'DigitalOutput': 220,
     'VersionDSP': 236,
@@ -41,8 +36,8 @@ protocol_offsets = {
     'DigitalResolutionADC': 336,
     'DigitalResolutionDAC': 464,
 }
-#Размеры соответсвующих полей в байтах
-protocol_size={
+
+protocol_size = {
     'Command': 2,
     'StartADC': 2,
     'StartDAC': 2,
@@ -60,545 +55,273 @@ protocol_size={
     'ModaADC': 2,
     'RateADC': 2,
     'RateDAC': 2,
-    'UsefulDataADC':2,
+    'UsefulDataADC': 2,
     'DigitalInput': 4,
     'DigitalOutput': 4,
     'VersionDSP': 32,
     'DeviceName': 16,
     'SerialNumber': 4,
     'DigitalOutEnable': 4,
-    'DigitalResolutionADC': 4*4,
-    'DigitalResolutionDAC': 4*4,
+    'DigitalResolutionADC': 16,
+    'DigitalResolutionDAC': 16,
 }
 
+_WRITABLE_FIELDS = (
+    'Command',
+    'StartADC',
+    'StartDAC',
+    'Restart',
+    'ChannelADC',
+    'ChannelDAC',
+    'ICPChannel',
+    'WorkChADC',
+    'WorkChDAC',
+    'CodAmplify',
+    'ModaADC',
+    'RateADC',
+    'RateDAC',
+    'UsefulDataADC',
+    'DigitalOutput',
+    'DigitalOutEnable',
+)
+_SIGNED_FIELDS = ('StartADC', 'StartDAC')
+_STRING_FIELDS = ('VersionDSP', 'DeviceName')
+_FLOAT_FIELDS = ('DigitalResolutionADC', 'DigitalResolutionDAC')
 
 
-
+def _packet_bytes(byte_str):
+    if len(byte_str) not in (DAT_HEADER_SIZE, WIRE_SIZE):
+        raise ValueError(f"ZET230 packet must contain 512 or 1024 bytes, got {len(byte_str)}")
+    data = bytes(byte_str)
+    if len(data) not in (DAT_HEADER_SIZE, WIRE_SIZE):
+        raise ValueError(f"ZET230 packet must contain 512 or 1024 bytes, got {len(data)}")
+    return data
 
 
 class zet230_protocol:
-    """
-    Предназначен для хранения и редактирования исформации получаемой с компонента ZET230 командой GetInfo()
-    """
-    Command: np.uint16
-    StartADC: np.int16
-    StartDAC: np.int16
-    Restart: np.uint16
-    QuantityChannelADC: np.uint16
-    QuantityChannelDAC: np.uint16
-    TypeDataADC: np.uint8
-    TypeDataDAC: np.uint8
-    ChannelADC: np.uint32
-    ChannelDAC: np.uint32
-    ICPChannel: np.uint32
-    WorkChADC: np.uint16
-    WorkChDAC: np.uint16
-    CodAmplify: np.uint16
-    ModaADC: np.uint16
-    RateADC: np.uint16
-    RateDAC: np.uint16
-    UsefulDataADC: np.uint16
-    DigitalInput: np.uint32
-    DigitalOutput: np.uint32
-    VersionDSP: [char]
-    DeviceName: [char]
-    SerialNumber: np.uint32
-    DigitalOutEnable: np.uint32
-    DigitalResolutionADC: [float]
-    DigitalResolutionDAC: [float]
-    BinaryCommand: bytes
+    def __init__(self, byte_str=None):
+        self.update(bytes(WIRE_SIZE) if byte_str is None else byte_str)
 
-    def __init__(self, byte_str: bytes = None):
-        if byte_str is not None:
-            self.update(byte_str)
+    def update(self, byte_str):
+        data = _packet_bytes(byte_str)
+        self.BinaryCommand = data.ljust(WIRE_SIZE, b'\x00')
+        for field in protocol_offsets:
+            self._get_field(field, data)
+
+    def _get_field(self, field, byte_str):
+        data = _packet_bytes(byte_str)
+        offset = protocol_offsets[field]
+        value = data[offset:offset + protocol_size[field]]
+        if field in _SIGNED_FIELDS:
+            value = convertBinaryToInt16(value)
+        elif field in _STRING_FIELDS:
+            value = convertBinaryToString(value)
+        elif field in _FLOAT_FIELDS:
+            value = convertBinaryToFloatArray(value)
         else:
-            self.update(bytes([0]*1024))
+            value = convertBinaryToUint(value)
+        setattr(self, field, value)
+        return value
 
-    def update(self, byte_str:bytes):
-        self.BinaryCommand = byte_str
-        self.getCommand(byte_str)
-        self.getStartADC(byte_str)
-        self.getStartDAC(byte_str)
+    def _encode_field(self, field, value):
+        if field in _SIGNED_FIELDS:
+            return convertInt16ToBinary(value)
+        return convertUintToBinary(value, protocol_size[field])
 
-        self.Restart = np.int16(0)
+    def _set_field(self, field, value):
+        self._encode_field(field, value)
+        setattr(self, field, value)
 
-        self.getQuantityChannelADC(byte_str)
-        self.getQuantityChannelDAC(byte_str)
-        self.getTypeDataADC(byte_str)
-        self.getTypeDataDAC(byte_str)
-        self.getChannelADC(byte_str)
-        self.getChannelDAC(byte_str)
-        self.getICPChannel(byte_str)
-        self.getWorkChADC(byte_str)
-        self.getWorkChDAC(byte_str)
-        self.getCodAmplify(byte_str)
-        self.getModaADC(byte_str)
-        self.getRateADC(byte_str)
-        self.getRateDAC(byte_str)
-        self.getUsefulDataADC(byte_str)
-        self.getDigitalInput(byte_str)
-        self.getDigitalOutput(byte_str)
-        self.getVersionDSP(byte_str)
-        self.getDeviceName(byte_str)
-        self.getSerialNumber(byte_str)
-        self.getDigitalOutEnable(byte_str)
-        self.getDigitalResolutionADC(byte_str)
-        self.getDigitalResolutionDAC(byte_str)
-
-    def getCommand(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['Command']):
-            byte_array.append(byte_str[protocol_offsets['Command'] + i])
-        self.Command = convertBinaryToUint(byte_array)
-        return self.Command
-
-    def getStartADC(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['StartADC']):
-            byte_array.append(byte_str[protocol_offsets['StartADC'] + i])
-        self.StartADC = convertBinaryToInt16(byte_array)
-        return self.StartADC
-
-    def getStartDAC(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['StartDAC']):
-            byte_array.append(byte_str[protocol_offsets['StartDAC'] + i])
-        self.StartDAC = convertBinaryToInt16(byte_array)
-        return self.StartDAC
-
-    def getQuantityChannelADC(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['QuantityChannelADC']):
-            byte_array.append(byte_str[protocol_offsets['QuantityChannelADC'] + i])
-        self.QuantityChannelADC = convertBinaryToUint(byte_array)
-        return self.QuantityChannelADC
-
-    def getQuantityChannelDAC(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['QuantityChannelDAC']):
-            byte_array.append(byte_str[protocol_offsets['QuantityChannelDAC'] + i])
-        self.QuantityChannelDAC = convertBinaryToUint(byte_array)
-        return self.QuantityChannelDAC
-
-    def getTypeDataADC(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['TypeDataADC']):
-            byte_array.append(byte_str[protocol_offsets['TypeDataADC'] + i])
-        self.TypeDataADC = convertBinaryToUint(byte_array)
-        return self.TypeDataADC
-
-    def getTypeDataDAC(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['TypeDataDAC']):
-            byte_array.append(byte_str[protocol_offsets['TypeDataDAC'] + i])
-        self.TypeDataDAC = convertBinaryToUint(byte_array)
-        return self.TypeDataDAC
-
-    def getChannelADC(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['ChannelADC']):
-            byte_array.append(byte_str[protocol_offsets['ChannelADC'] + i])
-        self.ChannelADC = convertBinaryToUint(byte_array)
-        return self.ChannelADC
-
-    def getChannelDAC(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['ChannelDAC']):
-            byte_array.append(byte_str[protocol_offsets['ChannelDAC'] + i])
-        self.ChannelDAC = convertBinaryToUint(byte_array)
-        return self.ChannelDAC
-
-    def getICPChannel(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['ICPChannel']):
-            byte_array.append(byte_str[protocol_offsets['ICPChannel'] + i])
-        self.ICPChannel = convertBinaryToUint(byte_array)
-        return self.ICPChannel
-
-    def getWorkChADC(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['WorkChADC']):
-            byte_array.append(byte_str[protocol_offsets['WorkChADC'] + i])
-        self.WorkChADC = convertBinaryToUint(byte_array)
-        return self.WorkChADC
-
-    def getWorkChDAC(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['WorkChDAC']):
-            byte_array.append(byte_str[protocol_offsets['WorkChDAC'] + i])
-        self.WorkChDAC = convertBinaryToUint(byte_array)
-        return self.WorkChDAC
-
-    def getCodAmplify(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['CodAmplify']):
-            byte_array.append(byte_str[protocol_offsets['CodAmplify'] + i])
-        self.CodAmplify = convertBinaryToUint(byte_array)
-        return self.CodAmplify
-
-    def getModaADC(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['ModaADC']):
-            byte_array.append(byte_str[protocol_offsets['ModaADC'] + i])
-        self.ModaADC = convertBinaryToUint(byte_array)
-        return self.ModaADC
-
-    def getRateADC(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['RateADC']):
-            byte_array.append(byte_str[protocol_offsets['RateADC'] + i])
-        self.RateADC = convertBinaryToUint(byte_array)
-        return self.RateADC
-
-    def getRateDAC(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['RateDAC']):
-            byte_array.append(byte_str[protocol_offsets['RateDAC'] + i])
-        self.RateDAC = convertBinaryToUint(byte_array)
-        return self.RateDAC
-
-    def getUsefulDataADC(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['UsefulDataADC']):
-            byte_array.append(byte_str[protocol_offsets['UsefulDataADC'] + i])
-        self.UsefulDataADC = convertBinaryToUint(byte_array)
-        return self.UsefulDataADC
-
-    def getDigitalInput(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['DigitalInput']):
-            byte_array.append(byte_str[protocol_offsets['DigitalInput'] + i])
-        self.DigitalInput = convertBinaryToUint(byte_array)
-        return self.DigitalInput
-
-    def getDigitalOutput(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['DigitalOutput']):
-            byte_array.append(byte_str[protocol_offsets['DigitalOutput'] + i])
-        self.DigitalOutput = convertBinaryToUint(byte_array)
-        return self.DigitalOutput
-
-    def getVersionDSP(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['VersionDSP']):
-            byte_array.append(byte_str[protocol_offsets['VersionDSP'] + i])
-        self.VersionDSP = convertBinaryToString(byte_array)
-        return self.VersionDSP
-
-    def getDeviceName(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['DeviceName']):
-            byte_array.append(byte_str[protocol_offsets['DeviceName'] + i])
-        self.DeviceName = convertBinaryToString(byte_array)
-        return self.DeviceName
-
-    def getSerialNumber(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['SerialNumber']):
-            byte_array.append(byte_str[protocol_offsets['SerialNumber'] + i])
-        self.SerialNumber = convertBinaryToUint(byte_array)
-        return self.SerialNumber
-
-    def getDigitalOutEnable(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['DigitalOutEnable']):
-            byte_array.append(byte_str[protocol_offsets['DigitalOutEnable'] + i])
-        self.DigitalOutEnable = convertBinaryToUint(byte_array)
-        return self.DigitalOutEnable
-
-    def getDigitalResolutionADC(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['DigitalResolutionADC']):
-            byte_array.append(byte_str[protocol_offsets['DigitalResolutionADC'] + i])
-        self.DigitalResolutionADC = convertBinaryToFloatArray(byte_array)
-        return self.DigitalResolutionADC
-
-    def getDigitalResolutionDAC(self, byte_str):
-        byte_array = []
-        for i in range(protocol_size['DigitalResolutionDAC']):
-            byte_array.append(byte_str[protocol_offsets['DigitalResolutionDAC'] + i])
-        self.DigitalResolutionDAC = convertBinaryToFloatArray(byte_array)
-        return self.DigitalResolutionDAC
-
-    def setCommand(self, command: np.uint16):
-        self.Command = command
-    def setStartADC(self, startADC: np.int16):
-        self.StartADC = startADC
-
-    def setStartDAC(self, startDAC: np.int16):
-        self.StartDAC = startDAC
-    def setRestart(self, Restart:np.uint16):
-        self.Restart = Restart
-    # def setQuantityChannelADC(self, quantityChannelADC: np.uint16):
-    #     self.QuantityChannelADC = quantityChannelADC
-
-    # def setQuantityChannelDAC(self, quantityChannelDAC: np.uint16):
-    #     self.QuantityChannelDAC = quantityChannelDAC
-
-    # def setTypeDataADC(self, typeDataADC: np.uint8):
-    #     self.TypeDataADC = typeDataADC
-
-    # def setTypeDataDAC(self, typeDataDAC: np.uint8):
-    #     self.TypeDataDAC = typeDataDAC
-
-    def setChannelADC(self, channelADC: np.uint16):
-        self.ChannelADC = channelADC
-
-    def setChannelDAC(self, channelDAC: np.uint16):
-        self.ChannelDAC = channelDAC
-
-    def setICPChannel(self, ICPChannel: np.uint8):
-        self.ICPChannel = ICPChannel
-
-    def setWorkChADC(self, workChADC: np.uint8):
-        self.WorkChADC = workChADC
-
-    def setWorkChDAC(self, workChDAC: np.uint8):
-        self.WorkChDAC = workChDAC
-
-    def setCodAmplify(self, codAmplify: np.uint8):
-        self.CodAmplify = codAmplify
-
-    def setModaADC(self, modaADC: np.uint8):
-        self.ModaADC = modaADC
-
-    def setRateADC(self, rateADC: np.uint16):
-        self.RateADC = rateADC
-
-    def setRateDAC(self, rateDAC: np.uint16):
-        self.RateDAC = rateDAC
-
-    def setUsefulDataADC(self, usefulDataADC: np.uint16):
-        self.UsefulDataADC = usefulDataADC
-
-    # def setDigitalInput(self, digitalInput: np.uint8):
-    #     self.DigitalInput = digitalInput
-
-    def setDigitalOutput(self, digitalOutput: np.uint8):
-        self.DigitalOutput = digitalOutput
-
-    # def setVersionDSP(self, versionDSP: str):
-    #     self.VersionDSP = versionDSP
-
-    # def setDeviceName(self, deviceName: str):
-    #     self.DeviceName = deviceName
-
-    # def setSerialNumber(self, serialNumber: np.uint32):
-    #     self.SerialNumber = serialNumber
-
-    def setDigitalOutEnable(self, digitalOutEnable: np.uint8):
-        self.DigitalOutEnable = digitalOutEnable
-
-    # def setDigitalResolutionADC(self, digitalResolutionADC: list[float]):
-    #     self.DigitalResolutionADC = digitalResolutionADC
-    #
-    # def setDigitalResolutionDAC(self, digitalResolutionDAC: list[float]):
-    #     self.DigitalResolutionDAC = digitalResolutionDAC
-
+    def _write_field(self, field, binary_string):
+        _packet_bytes(binary_string)
+        offset = protocol_offsets[field]
+        size = protocol_size[field]
+        binary_string[offset:offset + size] = self._encode_field(field, getattr(self, field))
+        return binary_string
 
     def convertSelfToBinaryString(self):
-        result = list(self.BinaryCommand)
-        result = self.setToBinaryCommand(result)
-        result = self.setToBinaryStartADC(result)
-        result = self.setToBinaryStartDAC(result)
-        result = self.setToBinaryRestart(result)
-        # result = self.setToBinaryQuantityChannelADC(result)
-        # result = self.setToBinaryQuantityChannelDAC(result)
-        # result = self.setToBinaryTypeDataADC(result)
-        # result = self.setToBinaryTypeDataDAC(result)
-        result = self.setToBinaryChannelADC(result)
-        result = self.setToBinaryChannelDAC(result)
-        result = self.setToBinaryICPChannel(result)
-        result = self.setToBinaryWorkChADC(result)
-        result = self.setToBinaryWorkChDAC(result)
-        result = self.setToBinaryCodAmplify(result)
-        result = self.setToBinaryModaADC(result)
-        result = self.setToBinaryRateADC(result)
-        result = self.setToBinaryRateDAC(result)
-        result = self.setToBinaryUsefulDataADC(result)
-        # result = self.setToBinaryDigitalInput(result)
-        result = self.setToBinaryDigitalOutput(result)
-        # result = self.setToBinaryVersionDSP(result)
-        # result = self.setToBinaryDeviceName(result)
-        # result = self.setToBinarySerialNumber(result)
-        result = self.setToBinaryDigitalOutEnable(result)
-        # print('bytes(result): ',bytes(result))
+        result = bytearray(_packet_bytes(self.BinaryCommand).ljust(WIRE_SIZE, b'\x00'))
+        for field in _WRITABLE_FIELDS:
+            self._write_field(field, result)
         return bytes(result)
 
     def convertSelfToBinary512String(self):
-        result = list(self.BinaryCommand)[0:512]
-        result = self.setToBinaryCommand(result)
-        result = self.setToBinaryStartADC(result)
-        result = self.setToBinaryStartDAC(result)
-        result = self.setToBinaryRestart(result)
-        # result = self.setToBinaryQuantityChannelADC(result)
-        # result = self.setToBinaryQuantityChannelDAC(result)
-        # result = self.setToBinaryTypeDataADC(result)
-        # result = self.setToBinaryTypeDataDAC(result)
-        result = self.setToBinaryChannelADC(result)
-        result = self.setToBinaryChannelDAC(result)
-        result = self.setToBinaryICPChannel(result)
-        result = self.setToBinaryWorkChADC(result)
-        result = self.setToBinaryWorkChDAC(result)
-        result = self.setToBinaryCodAmplify(result)
-        result = self.setToBinaryModaADC(result)
-        result = self.setToBinaryRateADC(result)
-        result = self.setToBinaryRateDAC(result)
-        result = self.setToBinaryUsefulDataADC(result)
-        # result = self.setToBinaryDigitalInput(result)
-        result = self.setToBinaryDigitalOutput(result)
-        # result = self.setToBinaryVersionDSP(result)
-        # result = self.setToBinaryDeviceName(result)
-        # result = self.setToBinarySerialNumber(result)
-        result = self.setToBinaryDigitalOutEnable(result)
-        print('bytes(result): ',bytes(result))
-        return bytes(result)
+        return self.convertSelfToBinaryString()[:DAT_HEADER_SIZE]
+
+    def getCommand(self, byte_str):
+        return self._get_field('Command', byte_str)
+
+    def getStartADC(self, byte_str):
+        return self._get_field('StartADC', byte_str)
+
+    def getStartDAC(self, byte_str):
+        return self._get_field('StartDAC', byte_str)
+
+    def getRestart(self, byte_str):
+        return self._get_field('Restart', byte_str)
+
+    def getQuantityChannelADC(self, byte_str):
+        return self._get_field('QuantityChannelADC', byte_str)
+
+    def getQuantityChannelDAC(self, byte_str):
+        return self._get_field('QuantityChannelDAC', byte_str)
+
+    def getTypeDataADC(self, byte_str):
+        return self._get_field('TypeDataADC', byte_str)
+
+    def getTypeDataDAC(self, byte_str):
+        return self._get_field('TypeDataDAC', byte_str)
+
+    def getChannelADC(self, byte_str):
+        return self._get_field('ChannelADC', byte_str)
+
+    def getChannelDAC(self, byte_str):
+        return self._get_field('ChannelDAC', byte_str)
+
+    def getICPChannel(self, byte_str):
+        return self._get_field('ICPChannel', byte_str)
+
+    def getWorkChADC(self, byte_str):
+        return self._get_field('WorkChADC', byte_str)
+
+    def getWorkChDAC(self, byte_str):
+        return self._get_field('WorkChDAC', byte_str)
+
+    def getCodAmplify(self, byte_str):
+        return self._get_field('CodAmplify', byte_str)
+
+    def getModaADC(self, byte_str):
+        return self._get_field('ModaADC', byte_str)
+
+    def getRateADC(self, byte_str):
+        return self._get_field('RateADC', byte_str)
+
+    def getRateDAC(self, byte_str):
+        return self._get_field('RateDAC', byte_str)
+
+    def getUsefulDataADC(self, byte_str):
+        return self._get_field('UsefulDataADC', byte_str)
+
+    def getDigitalInput(self, byte_str):
+        return self._get_field('DigitalInput', byte_str)
+
+    def getDigitalOutput(self, byte_str):
+        return self._get_field('DigitalOutput', byte_str)
+
+    def getVersionDSP(self, byte_str):
+        return self._get_field('VersionDSP', byte_str)
+
+    def getDeviceName(self, byte_str):
+        return self._get_field('DeviceName', byte_str)
+
+    def getSerialNumber(self, byte_str):
+        return self._get_field('SerialNumber', byte_str)
+
+    def getDigitalOutEnable(self, byte_str):
+        return self._get_field('DigitalOutEnable', byte_str)
+
+    def getDigitalResolutionADC(self, byte_str):
+        return self._get_field('DigitalResolutionADC', byte_str)
+
+    def getDigitalResolutionDAC(self, byte_str):
+        return self._get_field('DigitalResolutionDAC', byte_str)
+
+    def setCommand(self, command):
+        self._set_field('Command', command)
 
     def setToBinaryCommand(self, binary_string):
-        binary_string[protocol_offsets['Command']:protocol_offsets['Command'] + protocol_size['Command']] = convertUintToBinary(self.Command)
-        return binary_string
+        return self._write_field('Command', binary_string)
+
+    def setStartADC(self, startADC):
+        self._set_field('StartADC', startADC)
+
     def setToBinaryStartADC(self, binary_string):
-        binary_string[protocol_offsets['StartADC']:protocol_offsets['StartADC'] + protocol_size['StartADC']] = convertInt16ToBinary(self.StartADC)
-        return binary_string
+        return self._write_field('StartADC', binary_string)
+
+    def setStartDAC(self, startDAC):
+        self._set_field('StartDAC', startDAC)
+
     def setToBinaryStartDAC(self, binary_string):
-        binary_string[protocol_offsets['StartDAC']:protocol_offsets['StartDAC'] + protocol_size['StartDAC']] = convertInt16ToBinary(self.StartDAC)
-        return binary_string
+        return self._write_field('StartDAC', binary_string)
+
+    def setRestart(self, Restart):
+        self._set_field('Restart', Restart)
 
     def setToBinaryRestart(self, binary_string):
-        binary_string[protocol_offsets['Restart']:protocol_offsets['Restart'] + protocol_size['Restart']] = convertUint16ToBinary(self.Restart)
-        return binary_string
-    # def setToBinaryQuantityChannelADC(self, binary_string):
-    #     binary_string[protocol_offsets['QuantityChannelADC']:protocol_offsets['QuantityChannelADC'] + protocol_size['QuantityChannelADC']] = convertUintToBinary(self.QuantityChannelADC)
-    #     return binary_string
+        return self._write_field('Restart', binary_string)
 
-    # def setToBinaryQuantityChannelDAC(self, binary_string):
-    #     binary_string[protocol_offsets['QuantityChannelDAC']:protocol_offsets['QuantityChannelDAC'] + protocol_size['QuantityChannelDAC']] = convertUintToBinary(self.QuantityChannelDAC)
-    #     return binary_string
-
-    # def setToBinaryTypeDataADC(self, binary_string):
-    #     binary_string[protocol_offsets['TypeDataADC']:protocol_offsets['TypeDataADC'] + protocol_size['TypeDataADC']] = convertUintToBinary(self.TypeDataADC)
-    #     return binary_string
-
-    # def setToBinaryTypeDataDAC(self, binary_string):
-    #     binary_string[protocol_offsets['TypeDataDAC']:protocol_offsets['TypeDataDAC'] + protocol_size['TypeDataDAC']] = convertUintToBinary(self.TypeDataDAC)
-    #     return binary_string
+    def setChannelADC(self, channelADC):
+        self._set_field('ChannelADC', channelADC)
 
     def setToBinaryChannelADC(self, binary_string):
-        binary_string[protocol_offsets['ChannelADC']:protocol_offsets['ChannelADC'] + protocol_size['ChannelADC']] = convertUintToBinary(self.ChannelADC)
-        return binary_string
+        return self._write_field('ChannelADC', binary_string)
+
+    def setChannelDAC(self, channelDAC):
+        self._set_field('ChannelDAC', channelDAC)
 
     def setToBinaryChannelDAC(self, binary_string):
-        binary_string[protocol_offsets['ChannelDAC']:protocol_offsets['ChannelDAC'] + protocol_size['ChannelDAC']] = convertUintToBinary(self.ChannelDAC)
-        return binary_string
+        return self._write_field('ChannelDAC', binary_string)
+
+    def setICPChannel(self, ICPChannel):
+        self._set_field('ICPChannel', ICPChannel)
 
     def setToBinaryICPChannel(self, binary_string):
-        binary_string[protocol_offsets['ICPChannel']:protocol_offsets['ICPChannel'] + protocol_size['ICPChannel']] = convertUintToBinary(self.ICPChannel)
-        return binary_string
+        return self._write_field('ICPChannel', binary_string)
+
+    def setWorkChADC(self, workChADC):
+        self._set_field('WorkChADC', workChADC)
 
     def setToBinaryWorkChADC(self, binary_string):
-        binary_string[protocol_offsets['WorkChADC']:protocol_offsets['WorkChADC'] + protocol_size['WorkChADC']] = convertUintToBinary(self.WorkChADC)
-        return binary_string
+        return self._write_field('WorkChADC', binary_string)
+
+    def setWorkChDAC(self, workChDAC):
+        self._set_field('WorkChDAC', workChDAC)
 
     def setToBinaryWorkChDAC(self, binary_string):
-        binary_string[protocol_offsets['WorkChDAC']:protocol_offsets['WorkChDAC'] + protocol_size['WorkChDAC']] = convertUintToBinary(self.WorkChDAC)
-        return binary_string
+        return self._write_field('WorkChDAC', binary_string)
+
+    def setCodAmplify(self, codAmplify):
+        self._set_field('CodAmplify', codAmplify)
 
     def setToBinaryCodAmplify(self, binary_string):
-        binary_string[protocol_offsets['CodAmplify']:protocol_offsets['CodAmplify'] + protocol_size['CodAmplify']] = convertUintToBinary(self.CodAmplify)
-        return binary_string
+        return self._write_field('CodAmplify', binary_string)
 
+    def setModaADC(self, modaADC):
+        self._set_field('ModaADC', modaADC)
 
     def setToBinaryModaADC(self, binary_string):
-        binary_string[protocol_offsets['ModaADC']:protocol_offsets['ModaADC'] + protocol_size['ModaADC']] = convertUintToBinary(self.ModaADC)
-        return binary_string
+        return self._write_field('ModaADC', binary_string)
 
+    def setRateADC(self, rateADC):
+        self._set_field('RateADC', rateADC)
 
     def setToBinaryRateADC(self, binary_string):
-        binary_string[protocol_offsets['RateADC']:protocol_offsets['RateADC'] + protocol_size['RateADC']] = convertUintToBinary(self.RateADC)
-        return binary_string
+        return self._write_field('RateADC', binary_string)
 
+    def setRateDAC(self, rateDAC):
+        self._set_field('RateDAC', rateDAC)
 
     def setToBinaryRateDAC(self, binary_string):
-        binary_string[protocol_offsets['RateDAC']:protocol_offsets['RateDAC'] + protocol_size['RateDAC']] = convertUintToBinary(self.RateDAC)
-        return binary_string
+        return self._write_field('RateDAC', binary_string)
+
+    def setUsefulDataADC(self, usefulDataADC):
+        self._set_field('UsefulDataADC', usefulDataADC)
 
     def setToBinaryUsefulDataADC(self, binary_string):
-        binary_string[
-        protocol_offsets['UsefulDataADC']:protocol_offsets['UsefulDataADC'] + protocol_size['UsefulDataADC']] = convertUintToBinary(
-            self.UsefulDataADC)
-        return binary_string
+        return self._write_field('UsefulDataADC', binary_string)
 
-    # def setToBinaryDigitalInput(self, binary_string):
-    #     binary_string[protocol_offsets['DigitalInput']:protocol_offsets['DigitalInput'] + protocol_size['DigitalInput']] = convertUintToBinary(self.DigitalInput)
-    #     return binary_string
-
+    def setDigitalOutput(self, digitalOutput):
+        self._set_field('DigitalOutput', digitalOutput)
 
     def setToBinaryDigitalOutput(self, binary_string):
-        binary_string[protocol_offsets['DigitalOutput']:protocol_offsets['DigitalOutput'] + protocol_size['DigitalOutput']] = convertUintToBinary(self.DigitalOutput)
-        return binary_string
+        return self._write_field('DigitalOutput', binary_string)
 
-
-    # def setToBinaryVersionDSP(self, binary_string):
-    #     binary_string[protocol_offsets['VersionDSP']:protocol_offsets['VersionDSP'] + protocol_size['VersionDSP']] = convertUintToBinary(self.VersionDSP)
-    #     return binary_string
-
-
-    # def setToBinaryDeviceName(self, binary_string):
-    #     binary_string[protocol_offsets['DeviceName']:protocol_offsets['DeviceName'] + protocol_size['DeviceName']] = convertUintToBinary(self.DeviceName)
-    #     return binary_string
-
-
-    # def setToBinarySerialNumber(self, binary_string):
-    #     binary_string[protocol_offsets['SerialNumber']:protocol_offsets['SerialNumber'] + protocol_size['SerialNumber']] = convertUintToBinary(self.SerialNumber)
-    #     return binary_string
-
+    def setDigitalOutEnable(self, digitalOutEnable):
+        self._set_field('DigitalOutEnable', digitalOutEnable)
 
     def setToBinaryDigitalOutEnable(self, binary_string):
-        binary_string[protocol_offsets['DigitalOutEnable']:protocol_offsets['DigitalOutEnable'] + protocol_size['DigitalOutEnable']] = convertUintToBinary(self.DigitalOutEnable)
-        return binary_string
-
-
-    # def setToBinaryDigitalOutValue(self, binary_string):
-    #     # binary_string[protocol_offsets['DigitalOutValue']:protocol_offsets['DigitalOutValue'] + protocol_size['DigitalOutValue']] = convertUintToBinary(self.DigitalOutValue)
-    #     return binary_string
-    #
-    #
-    # def setToBinaryDigitalInValue(self, binary_string):
-    #     # return binary_string[protocol_offsets['DigitalInValue']:protocol_offsets['DigitalInValue'] + protocol_size['DigitalInValue']] = convertUintToBinary(self.DigitalInValue)
-    #     return binary_string
+        return self._write_field('DigitalOutEnable', binary_string)
 
     def print_all(self):
-        print('Command: ', self.Command)
-        print('StartADC: ', self.StartADC)
-        print('StartDAC: ', self.StartDAC)
-        print('Restart: ', self.Restart)
-        print('QuantityChannelADC: ', self.QuantityChannelADC)
-        print('QuantityChannelDAC: ', self.QuantityChannelDAC)
-        print('TypeDataADC: ', self.TypeDataADC)
-        print('TypeDataDAC: ', self.TypeDataDAC)
-        print('ChannelADC: ', self.ChannelADC)
-        print('ChannelDAC: ', self.ChannelDAC)
-        print('ICPChannel: ', self.ICPChannel)
-        print('WorkChADC: ', self.WorkChADC)
-        print('WorkChDAC: ', self.WorkChDAC)
-        print('CodAmplify: ', self.CodAmplify)
-        print('ModaADC: ', self.ModaADC)
-        print('RateADC: ', self.RateADC)
-        print('RateDAC: ', self.RateDAC)
-        print('UsefulDataADC: ', self.UsefulDataADC)
-        print('DigitalInput: ', self.DigitalInput)
-        print('DigitalOutput: ', self.DigitalOutput)
-        print('VersionDSP: ', self.VersionDSP)
-        print('DeviceName: ', self.DeviceName)
-        print('SerialNumber: ', self.SerialNumber)
-        print('DigitalOutEnable: ', self.DigitalOutEnable)
-        print('DigitalResolutionADC: ')
-        for i in range(len(self.DigitalResolutionADC)):
-            print(self.DigitalResolutionADC[i])
-
-        print('DigitalResolutionDAC:')
-        for i in range(len(self.DigitalResolutionDAC)):
-            print(self.DigitalResolutionDAC[i])
-
-
-
+        for field in protocol_offsets:
+            print(f'{field}: {getattr(self, field)}')

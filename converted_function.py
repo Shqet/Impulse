@@ -1,95 +1,107 @@
-"""
-Содержит необходимые функции конвертации числовых типов данных в бинарный и обратно
-"""
+"""Преобразование числовых значений протокола ZET230."""
 
-
-import math
+import operator
 import struct
+
 import numpy as np
 
-def convertBinaryToUint16(value:list[2]):
-    return np.uint16(value[0] + (value[1] << 8))
 
-def convertUint16ToBinary(value:np.uint16):
-    return struct.pack('<H', value)
+def _read_integer(value, width, signed=False):
+    if len(value) != width:
+        raise ValueError(f"Expected {width} bytes, got {len(value)}")
+    data = bytes(value)
+    if len(data) != width:
+        raise ValueError(f"Expected {width} bytes, got {len(data)}")
+    return int.from_bytes(data, 'little', signed=signed)
 
-def convertBinaryToUint32(value:list[4]):
-    return np.uint32(value[0] + (value[1] << 8)+(value[2] << 16)+(value[3] << 24))
 
-def convertBinaryToUint64(value:list[8]):
-    return np.uint64(value[0] + (value[1] << 8)+(value[2] << 16)+(value[3] << 24)+(value[4] << 32)+(value[5] << 40)+(value[6] << 48)+(value[7] << 56))
-
-def convertUint32ToBinary(value:np.uint32):
-    return struct.pack('<I', value)
-
-def convertBinaryToUint8(value:list[1]):
-    return np.uint8(value[0])
-
-def convertUint8ToBinary(value:np.uint8):
-    return struct.pack('<H', value)
-
-def convertBinaryToUint(value:list):
-    if len(value) == 1:
-        return convertBinaryToUint8(value)
-    elif len(value) == 2:
-        return convertBinaryToUint16(value)
-    elif len(value) == 4:
-        return convertBinaryToUint32(value)
-    return -555
-
-def convertUintToBinary(value):
-    if type(value) == np.uint8:
-        return convertUint8ToBinary(value)
-    elif type(value) == np.uint16:
-        return convertUint16ToBinary(value)
-    elif type(value) == np.uint32:
-        return convertUint32ToBinary(value)
-    return b'-555'
-
-def convertBinaryToInt16(value:list[2]):
-    # tmp = np.int16(value, 'little')
-    value = bytes([value[0], value[1]])
-    return struct.unpack('<h', value)[0]
-
-def convertInt16ToBinary(value:np.int16):
+def _write_integer(value, width, signed=False):
+    number = operator.index(value)
     try:
-        return struct.pack('<h', value)
-    except:
-        print("Error with convertInt16ToBinary")
-        return struct.pack('<h', 0)
-    # return bytes([value & 0xff, (value >> 8) & 0xff])
+        return number.to_bytes(width, 'little', signed=signed)
+    except OverflowError as exc:
+        raise ValueError(f"Integer {number} does not fit in {width} bytes") from exc
 
-def convertBinaryToInt32(value:list[4]):
-    tmp = bytearray(value)
-    return struct.unpack('<l', tmp)[0]
+
+def convertBinaryToUint8(value):
+    return np.uint8(_read_integer(value, 1))
+
+
+def convertBinaryToUint16(value):
+    return np.uint16(_read_integer(value, 2))
+
+
+def convertBinaryToUint32(value):
+    return np.uint32(_read_integer(value, 4))
+
+
+def convertBinaryToUint64(value):
+    return np.uint64(_read_integer(value, 8))
+
+
+def convertUint8ToBinary(value):
+    return _write_integer(value, 1)
+
+
+def convertUint16ToBinary(value):
+    return _write_integer(value, 2)
+
+
+def convertUint32ToBinary(value):
+    return _write_integer(value, 4)
+
+
+def convertBinaryToUint(value):
+    converters = {
+        1: convertBinaryToUint8,
+        2: convertBinaryToUint16,
+        4: convertBinaryToUint32,
+        8: convertBinaryToUint64,
+    }
+    if len(value) not in converters:
+        raise ValueError("Unsigned integer must contain 1, 2, 4 or 8 bytes")
+    return converters[len(value)](value)
+
+
+def convertUintToBinary(value, width=None):
+    number = operator.index(value)
+    if width is None:
+        if isinstance(value, np.integer):
+            width = value.dtype.itemsize
+        else:
+            width = next((size for size in (1, 2, 4, 8)
+                          if 0 <= number < 1 << (8 * size)), None)
+    if width not in (1, 2, 4, 8):
+        raise ValueError("Unsigned integer must fit in 1, 2, 4 or 8 bytes")
+    return _write_integer(number, width)
+
+
+def convertBinaryToInt16(value):
+    return _read_integer(value, 2, signed=True)
+
+
+def convertInt16ToBinary(value):
+    return _write_integer(value, 2, signed=True)
+
+
+def convertBinaryToInt32(value):
+    return _read_integer(value, 4, signed=True)
+
 
 def convertBinaryToString(byte_array):
-    string = []
-    for i in range(len(byte_array)):
-        string.append(chr(byte_array[i]))
-    return ''.join(string)
+    return bytes(byte_array).decode('latin-1')
+
 
 def convertStringToBinary(string):
-    byte_array = []
-    for i in range(len(string)):
-        byte_array.append(ord(string[i]))
-    return byte_array
+    return list(string.encode('latin-1'))
+
 
 def convertBinaryToFloat(value):
-    hexbytes = b''.join([value[0].to_bytes(1, 'little'), value[1].to_bytes(1, 'little'), value[2].to_bytes(1, 'little'), value[3].to_bytes(1, 'little')])
+    return struct.unpack('<f', bytes(value))[0]
 
 
-    return struct.unpack('>f', hexbytes)
-
-
-
-def convertBinaryToFloatArray(value:list):
-    arr = []
-
-    for i in range(0, len(value), 4):
-        tmp = []
-        for j in range(0, 4):
-            tmp.append(value[i+3-j])
-        arr.append(convertBinaryToFloat(tmp))
-    return arr
-
+def convertBinaryToFloatArray(value):
+    data = bytes(value)
+    if len(data) % 4:
+        raise ValueError("Float array must contain a multiple of four bytes")
+    return [item[0] for item in struct.iter_unpack('<f', data)]

@@ -1,61 +1,95 @@
-import datetime
-import time
-import socket
+import logging
 import threading
+import time
 
-from ADC_channel import adcChannel
+from ADC_channel import adcChannel, ADC_DRAIN_TIMEOUT
 from command_channel import command_channel
 from protocol import zet230_protocol
-from some_help_function import connect_to_command_socket, connect_to_cap_socket, connect_to_adc_socket
+from some_help_function import (
+    CONNECT_TIMEOUT, IO_TIMEOUT, check_cancelled, close_socket,
+    connect_to_command_socket, connect_to_adc_socket, connect_to_cap_socket,
+)
 from zet230_nutrition import zet230_on, zet230_off
 
+
+logger = logging.getLogger(__name__)
+RETRY_INTERVAL = 0.25
+FINISH_TIMEOUT = ADC_DRAIN_TIMEOUT + 2 * IO_TIMEOUT + 2
+
+
+class _CancelEvents:
+    def __init__(self, *events):
+        self._events = events
+
+    def is_set(self):
+        return any(event is not None and event.is_set() for event in self._events)
+
+
 class ZET230:
-    __command_socket:socket.socket = None
-    __adc_socket:socket.socket = None
-    __cap_socket:socket.socket = None
+    def __init__(self):
+        self.__command_socket = None
+        self.__adc_socket = None
+        self.__cap_socket = None
+        self.__adc_channel = None
+        self._finishing_channel = None
+        self.__command_channel = None
+        self.__successful_connect_message = []
+        self.__disconnect_message = []
+        self.__start_read_adc_message = []
+        self.__stop_read_adc_message = []
+        self._lock = threading.RLock()
+        self._connect_cancel = threading.Event()
+        self._powered = False
+        self._connected = False
+        self._last_error = None
+        self.zet230 = zet230_protocol()
+        self.ExpectationFlag = False
 
-    __adc_channel:adcChannel = None
-    __command_channel:command_channel = None
+    @property
+    def is_recording(self):
+        channel = self.__adc_channel
+        finishing = self._finishing_channel
+        return ((channel is not None and channel.is_recording)
+                or (finishing is not None and finishing.is_recording))
 
-    __successful_connect_message = []#Функции вызываемые при успешном подключении к ZET230
-    __disconnect_message = []#Функции вызываемые при отключении от ZET230
+    @property
+    def is_connected(self):
+        return self._connected
 
-    __start_read_adc_message = []#Функции вызываемые при начале чтения данных
-    __stop_read_adc_message = []
+    @property
+    def last_error(self):
+        channel = self.__adc_channel
+        command = self.__command_channel
+        if channel is not None and channel.last_error is not None:
+            return channel.last_error
+        if command is not None and command.last_error is not None:
+            return command.last_error
+        return self._last_error
+
+    def _notify(self, callbacks):
+        for callback in tuple(callbacks):
+            try:
+                callback()
+            except Exception:
+                logger.exception("ZET230 callback failed")
 
     def add_start_read_adc_message(self):
-        for item in self.__start_read_adc_message:
-            try:
-                self.__adc_channel.connect_function_to_start_read(item)
-            except AttributeError:
-                pass
+        if self.__adc_channel is not None:
+            for callback in self.__start_read_adc_message:
+                self.__adc_channel.connect_function_to_start_read(callback)
 
     def add_stop_read_adc_message(self):
-        #self.__adc_channel.disconnect_all()
-        for item in self.__stop_read_adc_message:
-            
-            self.__adc_channel.connect_function_to_stop_read(item)
+        if self.__adc_channel is not None:
+            for callback in self.__stop_read_adc_message:
+                self.__adc_channel.connect_function_to_stop_read(callback)
 
     def connect_function_to_start_read(self, function: callable):
-        try:
-            self.__start_read_adc_message.index(function)
-        except ValueError:
+        if function not in self.__start_read_adc_message:
             self.__start_read_adc_message.append(function)
 
-    # def connect_to_adc_channel_start_read_function(self):
-    #     for item in self.__start_read_adc_message:
-    #         self.__adc_channel.connect_function_to_start_read(item)
-
     def connect_function_to_stop_read(self, function: callable):
-        try:
-            self.__stop_read_adc_message.index(function)
-        except ValueError:
+        if function not in self.__stop_read_adc_message:
             self.__stop_read_adc_message.append(function)
-
-    # def connect_to_adc_channel_stop_read_function(self):
-    #     for item in self.__stop_read_adc_message:
-    #         self.__adc_channel.connect_function_to_stop_read(item)
-
 
     def disconnect_function_to_start_read(self, function: callable):
         self.__start_read_adc_message.remove(function)
@@ -76,130 +110,219 @@ class ZET230:
         self.__disconnect_message.remove(function)
 
     def disconnect_all(self):
-        self.__successful_connect_message = []
-        self.__disconnect_message = []
+        self.__successful_connect_message.clear()
+        self.__disconnect_message.clear()
 
-    def __init__(self):
-        zet230_off()
-        self.zet230 = zet230_protocol()
-        self.ExpectationFlag=False
-        #thread = threading.Thread(target=self.cap_socket_trigger,)
-        #thread.start()
-        
-        
-    def cap_socket_trigger(self):
-        while 1:
+    def _close_transports(self):
+        command = self.__command_channel
+        if self.__adc_channel is not None and self.__adc_channel.is_recording:
+            self._finishing_channel = self.__adc_channel
+        sockets = (("_ZET230__adc_socket", self.__adc_socket),
+                   ("_ZET230__cap_socket", self.__cap_socket))
+        if command is None:
+            sockets += (("_ZET230__command_socket", self.__command_socket),)
+        self.__command_channel = None
+        self.__adc_channel = None
+        self.__command_socket = None
+        self.__adc_socket = None
+        self.__cap_socket = None
+        first_error = None
+        if command is not None:
             try:
-                self.__cap_socket.recv(1024)
-            except:
-                pass
-            finally:
-                print("socket_trigger is done!")
-                time.sleep(30)
-                
+                command.close()
+            except Exception as exc:
+                self.__command_channel = command
+                first_error = exc
+        for attribute, sock in sockets:
+            try:
+                close_socket(sock)
+            except Exception as exc:
+                setattr(self, attribute, sock)
+                if first_error is None:
+                    first_error = exc
+        return first_error
+
+    def _disconnect_locked(self):
+        was_connected = self._connected
+        self._connected = False
+        error = self._close_transports()
+        if self._powered:
+            try:
+                zet230_off()
+                self._powered = False
+            except Exception as exc:
+                if error is None:
+                    error = exc
+        if error is not None and self._last_error is None:
+            self._last_error = error
+        if was_connected:
+            self._notify(self.__disconnect_message)
+        return error
+
     def recconect(self):
         self.disconnect()
         self.connect()
 
-    def connect(self):
-        print("Подключение к ZET230...")
-
-        #if  self.__command_socket is not None and self.__adc_socket is not None and self.__cap_socket is not None:
-        #    print("Подключение к ZET230 уже установлено")
-        #    return
-        zet230_on()
-
-        while 1:
+    def connect(self, cancel_event=None):
+        with self._lock:
+            if self._connected:
+                return
+            if self._finishing_channel is not None and self._finishing_channel.is_recording:
+                raise RuntimeError("Previous ZET230 recording is still finishing")
+            self._finishing_channel = None
+            if self._powered or any((self.__command_channel, self.__command_socket,
+                                     self.__adc_socket, self.__cap_socket)):
+                error = self._disconnect_locked()
+                if error is not None:
+                    raise error
+            self._connect_cancel.clear()
+            cancel = _CancelEvents(self._connect_cancel, cancel_event)
+            self._last_error = None
+            deadline = time.monotonic() + CONNECT_TIMEOUT
             try:
-                
-                
-                #print("1")
-                self.__command_socket = connect_to_command_socket()
-                self.__adc_socket = connect_to_adc_socket()
-                self.__cap_socket = connect_to_cap_socket()
-                
-                break
-            except:
-                pass
+                check_cancelled(cancel)
+                self._powered = True
+                zet230_on()
+                while True:
+                    check_cancelled(cancel)
+                    try:
+                        self.__command_socket = connect_to_command_socket(deadline, cancel)
+                        self.__adc_socket = connect_to_adc_socket(deadline, cancel)
+                        self.__cap_socket = connect_to_cap_socket(deadline, cancel)
+                        check_cancelled(cancel)
+                        break
+                    except (OSError, EOFError) as exc:
+                        cleanup_error = self._close_transports()
+                        if cleanup_error is not None:
+                            raise cleanup_error from exc
+                        check_cancelled(cancel)
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError("ZET230 connection timed out") from exc
+                        self._connect_cancel.wait(min(RETRY_INTERVAL, remaining))
 
-        for i in range(len(self.__successful_connect_message)):
-            self.__successful_connect_message[i]()
+                channel = adcChannel(self.__adc_socket)
+                self.__adc_channel = channel
+                self.__command_channel = command_channel(self.__command_socket, on_error=channel.abort)
+                self._connected = True
+                self._notify(self.__successful_connect_message)
+            except BaseException as exc:
+                self._last_error = exc
+                self._disconnect_locked()
+                raise
 
-
-        self.__adc_channel = adcChannel(self.__adc_socket)
-        self.__command_channel = command_channel(self.__command_socket)
-        print("Подключение к ZET230 прошло успешно")
-        #self.startExpectation()
-    
-    #def startExpectation(self, time1=0 ):
-    #    
-    #    thread = threading.Thread(target=self.expectation,args = (time1,))
-    #    thread.start()
-        
-    #def stopExpectation(self):
-    #    self.ExpectationFlag = False
-    
-
-    #def expectation(self,time1):
-    #    time.sleep(time1)
-    #    self.ExpectationFlag = True
-    #    while self.ExpectationFlag==True:
-            
-    #        self.__command_channel.getInfo()
-    #        time.sleep(20)
     def startReadADC(self, result_filename='result'):
-        #self.stopExpectation()
-        #time.sleep(1)
-        print("Чтение данных с ZET230...")
-        self.add_start_read_adc_message()
-        self.__adc_channel.connect_function_to_stop_read(self.finishReadADC)
-        self.zet230 = self.__command_channel.startReadADC()
-        self.__adc_channel.readBegin(self.zet230.convertSelfToBinary512String(), result_filename=result_filename)
-    
+        with self._lock:
+            if not self._connected:
+                raise ConnectionError("ZET230 is not connected")
+            if self.is_recording:
+                raise RuntimeError("ZET230 ADC is already recording")
+            self._last_error = None
+            channel = self.__adc_channel
+            self.add_start_read_adc_message()
+            channel.connect_function_to_stop_read(self.finishReadADC)
+            self.add_stop_read_adc_message()
+            try:
+                self.zet230 = self.__command_channel.startReadADC(heartbeat=False)
+                path = channel.readBegin(self.zet230.convertSelfToBinary512String(),
+                                         result_filename=result_filename)
+                self.__command_channel.ask = True
+                return path
+            except Exception as exc:
+                self._last_error = exc
+                if self.__command_channel.last_error is None:
+                    try:
+                        self.__command_channel.stopReadADC()
+                    except Exception:
+                        logger.exception("Failed to stop ZET230 after recording start failed")
+                self._disconnect_locked()
+                raise
 
     def stopReadADC(self):
-        print("Завершение чтения данных с ZET230...")
-        self.add_stop_read_adc_message()
-        self.__command_channel.waitReadADC()
+        with self._lock:
+            channel = self.__adc_channel
+            if channel is not None and channel.is_recording and not channel.is_stopping:
+                channel.mark_stopping()
+                try:
+                    self.__command_channel.waitReadADC()
+                    channel.begin_drain()
+                except Exception as exc:
+                    self._last_error = exc
+                    channel.abort(exc)
+            elif channel is None or not channel.is_recording:
+                channel = self._finishing_channel
+                if channel is None or not channel.is_recording:
+                    return
+
+        if not channel.wait(FINISH_TIMEOUT):
+            error = TimeoutError("ZET230 ADC reader did not stop")
+            channel.abort(error)
+            self._last_error = error
+            close_socket(channel.socket)
+            if not channel.wait(2 * IO_TIMEOUT + 2):
+                raise error
+        if self._last_error is not None:
+            raise self._last_error
 
     def finishReadADC(self):
-        print("Чтение данных с ZET230 завершено")
-        try:
-            self.__command_channel.stopReadADC()
-        except TimeoutError:
-            pass
-        #self.startExpectation(10)
-        self.disconnect()
-
+        with self._lock:
+            channel = self.__adc_channel
+            command = self.__command_channel
+            if channel is None:
+                return
+            if self._last_error is None:
+                self._last_error = channel.last_error or command.last_error
+            try:
+                if command.last_error is None:
+                    command.stopReadADC()
+            except Exception as exc:
+                if self._last_error is None:
+                    self._last_error = exc
+            finally:
+                self._disconnect_locked()
 
     def disconnect(self):
-        print("Отключение от ZET230...")
-        zet230_off()
-        for item in self.__disconnect_message:
-            item()
-        try:
-            self.__command_socket.close()
-        except:
-            pass
-        finally:
-            self.__command_socket=None
-        try:
-            self.__adc_socket.close()
-        except:
-            pass
-        finally:
-            self.__adc_socket = None
-        try:
-            self.__cap_socket.close()
-        except:
-            pass
-        finally:
-            self.__cap_socket = None
-        print("Отключение от ZET230 прошло успешно")
+        self._connect_cancel.set()
+        with self._lock:
+            channel = self.__adc_channel
+            if channel is not None and channel.is_recording:
+                channel.mark_stopping()
+                channel.abort()
+            if channel is None:
+                channel = self._finishing_channel
+        if channel is not None and not channel.wait(2 * IO_TIMEOUT + 2):
+            close_socket(channel.socket)
+            if not channel.wait(2 * IO_TIMEOUT + 2):
+                error = TimeoutError("ZET230 ADC reader did not close")
+                self._last_error = error
+                raise error
+        with self._lock:
+            error = self._disconnect_locked()
+            if error is not None:
+                raise error
 
     def restart(self):
-        self.__command_channel.restart()
-        try:
-            self.disconnect()
-        finally:
-            self.connect()
+        with self._lock:
+            if self.__command_channel is None:
+                raise ConnectionError("ZET230 is not connected")
+            if self.is_recording:
+                raise RuntimeError("Cannot restart ZET230 while recording")
+            try:
+                self.__command_channel.restart()
+            finally:
+                self._disconnect_locked()
+        self.connect()
+
+    def cap_socket_trigger(self):
+        # Kept for callers explicitly polling the CAP connection.
+        while self._connected:
+            sock = self.__cap_socket
+            if sock is None:
+                return
+            try:
+                if not sock.recv(1024):
+                    return
+            except (TimeoutError, OSError):
+                pass
+            if self._connect_cancel.wait(30):
+                return
