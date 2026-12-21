@@ -1,134 +1,138 @@
-import time
-import threading
 import datetime
-import os
-#from picamera2.encoders import H264Encoder
-import cv2
-#from picamera2 import Picamera2
-#from picamera2 import MappedArray
+from pathlib import Path
+import threading
+import time
+
 from statuses import setStatus
 
-frame_width = 640
-frame_height = 480
-colour = (0, 255, 0)
-origin = (0, 30)
-font = cv2.FONT_HERSHEY_SIMPLEX
-scale = 1
-thickness = 2
-os.system('chmod 0700  /run/user/1000/')
 
-class VNC_camera(object):
-    __recording_image = cv2.resize(cv2.imread('1.jpg',cv2.IMREAD_COLOR),(frame_width, frame_height))
-    __recording = False
-    __output = None
-    __time_start = time.time()
+def apply_timestamp(frame, start=0):
+    import cv2
+
+    timestamp = str(round(time.time() - start, 5))
+    cv2.putText(frame, timestamp, (0, 30), cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+    return frame
+
+
+class VNC_camera:
     def __init__(self, index=0):
-        #try:
-        ret, jpeg = cv2.imencode('1.jpg', self.__recording_image)
-        self.__recording_image = jpeg.tobytes()
-            
-            
-        #except:
-        pass
+        import cv2
+
+        self._cv2 = cv2
+        self._recording_image = Path(__file__).with_name("1.jpg").read_bytes()
+        self._stop = threading.Event()
+        self._thread = None
+        self._lock = threading.RLock()
+        self.last_error = None
         self.video = cv2.VideoCapture(index)
-        setStatus('connectToPiCamera', "True")
-    def __del__(self):
-        self.video.release()
-        setStatus('connectToPiCamera', "False")
-        
+        if not self.video.isOpened():
+            self.video.release()
+            self.last_error = "Cannot open camera"
+            raise RuntimeError(self.last_error)
+        setStatus("connectToPiCamera", "True")
+
+    @property
+    def is_recording(self):
+        return self._thread is not None and self._thread.is_alive()
+
+    def close(self):
+        try:
+            self.stop_recording()
+        finally:
+            self.video.release()
+            setStatus("connectToPiCamera", "False")
+
     def get_frame(self):
         success, image = self.video.read()
-        ret, jpeg = cv2.imencode('.jpg', image)
+        if not success:
+            raise RuntimeError("Camera capture failed")
+        success, jpeg = self._cv2.imencode(".jpg", image)
+        if not success:
+            raise RuntimeError("Camera JPEG encoding failed")
         return jpeg.tobytes()
-    
-    
+
     def start_recording(self, path):
-        
-        self.__recording = True
-        self.__time_start = time.time()
-        setStatus('writeFromPiCamera', "True")
-        time.sleep(2)
-        #self.__output = cv2.VideoWriter(path + str(datetime.datetime.now())+'.avi', cv2.VideoWriter_fourcc('F', 'F', 'V', '1'), 30, (640, 480))
-        thread = threading.Thread(target=self.record_video, args=(path,))
-        thread.start()
-            
-    def record_video(self, path):
-        filename = path + str(datetime.datetime.now())+'.avi'
-        
-        output = cv2.VideoWriter(filename, cv2.VideoWriter_fourcc('X','V','I','D'), 10, (int(self.video.get(3)),int(self.video.get(4))))
-        try:
-            filesize = os.path.getsize(filename)
-        except FileNotFoundError:
-            filesize = 0
-        while self.__recording:
-            success, image = self.video.read()
-            image = cv2.rotate(image, cv2.ROTATE_180)
-            #cv2.imshow("image", image)
-            image = self.apply_timestamp(image)
-            output.write(image)
-            try:
-                newfilesize = os.path.getsize(filename)
-            except FileNotFoundError:
-                newfilesize = 0
-            #newfilesize = os.path.getsize(filename)  
-            if filesize>= newfilesize:
-                self.video.release()
-                self.video = cv2.VideoCapture(0)
-            else:
-                filesize=newfilesize
-        output.release()
-    
-    def stop_recording(self):
-        self.__recording = False
-        setStatus('writeFromPiCamera', "False")
+        with self._lock:
+            if self.is_recording:
+                return
+            self._stop.clear()
+            self.last_error = None
+            self._time_start = time.time()
+            self._thread = threading.Thread(
+                target=self.record_video, args=(path,), daemon=True
+            )
+            setStatus("writeFromPiCamera", "True")
+            self._thread.start()
+
     def apply_timestamp(self, frame):
-        #timestamp = time.strftime('%H:%M:%S %d-%m-%Y')
-        timestamp = str(round((time.time()-self.__time_start)*100000)/100000)
-        
-        cv2.putText(frame, timestamp, origin, font, scale, colour, thickness)
-        return frame
-            
+        return apply_timestamp(frame, self._time_start)
+
+    def record_video(self, path):
+        filename = path + datetime.datetime.now().strftime("%d-%m-%Y_%H-%M-%S") + ".avi"
+        output = None
+        try:
+            output = self._cv2.VideoWriter(
+                filename, self._cv2.VideoWriter_fourcc("X", "V", "I", "D"), 10,
+                (int(self.video.get(3)), int(self.video.get(4)))
+            )
+            if not output.isOpened():
+                raise RuntimeError("Cannot open video writer")
+            while not self._stop.is_set():
+                success, image = self.video.read()
+                if not success:
+                    raise RuntimeError("Camera capture failed")
+                image = self._cv2.rotate(image, self._cv2.ROTATE_180)
+                output.write(self.apply_timestamp(image))
+        except Exception as exc:
+            self.last_error = str(exc)
+        finally:
+            if output is not None:
+                output.release()
+            setStatus("writeFromPiCamera", "False")
+
+    def stop_recording(self):
+        with self._lock:
+            self._stop.set()
+            if self._thread is not None:
+                self._thread.join(timeout=2)
+                if self._thread.is_alive():
+                    raise TimeoutError("Camera recording did not stop")
+                self._thread = None
+
     def generate_frames(self):
         while True:
-            if self.__recording:
+            if self.is_recording:
+                frame = self._recording_image
                 time.sleep(1)
-                frame = self.__recording_image
             else:
                 try:
                     frame = self.get_frame()
-                except cv2.error:
-                    continue
-            
-            yield (b'--frame\r\n'
-                  b'Content-Type: image/jpeg\r\n\r\n'+ frame + b'\r\n')    
+                except Exception as exc:
+                    self.last_error = str(exc)
+                    frame = self._recording_image
+                    time.sleep(1)
+            yield b"--frame\r\nContent-Type: image/jpeg\r\n\r\n" + frame + b"\r\n"
 
 
-def apply_timestamp( frame):
-        #timestamp = time.strftime('%H:%M:%S %d-%m-%Y')
-    timestamp = str(round((time.time())*100000)/100000)
-        
-    cv2.putText(frame, timestamp, origin, font, scale, colour, thickness)
-    return frame
-if __name__=="__main__":
-    
-    cap = cv2.VideoCapture(0)
+if __name__ == "__main__":
+    import cv2
 
-    output = cv2.VideoWriter('outpy.avi', cv2.VideoWriter_fourcc('X','V','I','D'), 15, (int(cap.get(3)),int(cap.get(4))))
-    while True:
-        ret, frame = cap.read()
-        frame = cv2.rotate(frame, cv2.ROTATE_180)
-        cv2.imshow('frame', frame)
-        
-        if ret:
-            frame = apply_timestamp(frame)
-            output.write(frame)
-            #print(ret)
-        if cv2.waitKey(1) & 0xFF == ord('q'):
-            break
-    output.release()
-    cap.release()
-    cv2.destroyAllWindows()
-#camera.configure(camera.create_preview_configuration(main={"format": 'XRGB8888', "size": (frame_width,frame_height)}))
-#camera.start()
-
-
+    capture = cv2.VideoCapture(0)
+    output = cv2.VideoWriter(
+        "outpy.avi", cv2.VideoWriter_fourcc("X", "V", "I", "D"), 15,
+        (int(capture.get(3)), int(capture.get(4)))
+    )
+    try:
+        while True:
+            success, frame = capture.read()
+            if not success:
+                break
+            frame = cv2.rotate(frame, cv2.ROTATE_180)
+            cv2.imshow("frame", frame)
+            output.write(apply_timestamp(frame))
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                break
+    finally:
+        output.release()
+        capture.release()
+        cv2.destroyAllWindows()

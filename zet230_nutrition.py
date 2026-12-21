@@ -1,39 +1,80 @@
+import threading
 
-import gpiod
-from time import sleep
+from global_variables import GPIO_CHIP, MODE_LINE, ZET_POWER_LINE
 
 
-chip = gpiod.Chip('gpiochip4')
-zet_nut = chip.get_line(4)
-zet_nut.request(consumer = "LED", type = gpiod.LINE_REQ_DIR_OUT)
-mode_switch = chip.get_line(17)
-mode_switch.request(consumer = "LED", type = gpiod.LINE_REQ_DIR_OUT)
+_lock = threading.RLock()
+_chip = None
+_lines = {}
 
+
+def _set_line(number, value):
+    global _chip
+    with _lock:
+        if number not in _lines:
+            import gpiod
+
+            if _chip is None:
+                _chip = gpiod.Chip(GPIO_CHIP)
+            try:
+                line = _chip.get_line(number)
+                line.request(consumer="Impulse", type=gpiod.LINE_REQ_DIR_OUT)
+            except Exception:
+                if not _lines:
+                    _chip.close()
+                    _chip = None
+                raise
+            _lines[number] = line
+        _lines[number].set_value(value)
 
 
 def zet230_on():
-    #GPIO.output(4,1)
-    zet_nut.set_value(1)
-    pass
+    _set_line(ZET_POWER_LINE, 1)
+
+
 def zet230_off():
-    #GPIO.output(4,0)
-    zet_nut.set_value(0)
-    pass
+    _set_line(ZET_POWER_LINE, 0)
+
+
 def mode_on():
-    #GPIO.output(17,1)
-    mode_switch.set_value(1)
-    pass
+    _set_line(MODE_LINE, 1)
+
+
 def mode_off():
-    #GPIO.output(17,0)
-    mode_switch.set_value(0)
-    pass    
+    _set_line(MODE_LINE, 0)
 
 
+def close_gpio():
+    global _chip
+    with _lock:
+        errors = []
+        for line in _lines.values():
+            try:
+                line.set_value(0)
+            except Exception as exc:
+                errors.append(exc)
+            try:
+                line.release()
+            except Exception as exc:
+                errors.append(exc)
+        _lines.clear()
+        if _chip is not None:
+            try:
+                _chip.close()
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                _chip = None
+        if errors:
+            raise errors[0]
 
-
-    
 
 if __name__ == "__main__":
-    mode_on()
-    sleep(1)
-    mode_off()
+    from time import sleep
+
+    try:
+        mode_on()
+        sleep(1)
+        mode_off()
+    finally:
+        close_gpio()

@@ -1,23 +1,23 @@
-import uvc
-import logging
-logging.basicConfig(level=logging.INFO)
+def main():
+    import logging
+    import uvc
 
-dev_list =  uvc.device_list()
-print("devices: ", dev_list)
-cap = uvc.Capture(dev_list[0]['uid'])
-print(dir(cap))
+    logging.basicConfig(level=logging.INFO)
+    devices = uvc.device_list()
+    print("devices: ", devices)
+    if not devices:
+        raise RuntimeError("No UVC cameras found")
+    capture = uvc.Capture(devices[0]["uid"])
+    try:
+        capture.frame_mode = (1920, 1080, 30)
+        with open("out.mjpg", "wb") as output:
+            for index in range(300):
+                print("frame ", index)
+                output.write(capture.get_frame_robust().jpeg_buffer)
+        print("done writing")
+    finally:
+        capture.close()
 
-frame = None
-cap.frame_mode = (1920, 1080, 30)
 
-with open("out.mjpg","wb+") as fd:
-  for i in range(300):
-    print("frame ", i)
-    frame = cap.get_frame_robust() 
-    fd.write(frame.jpeg_buffer)
-    frame = None
-  fd.close()
-
-print("done writing")
-
-cap = None
+if __name__ == "__main__":
+    main()
