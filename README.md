@@ -1,79 +1,73 @@
 # Impulse
 
-Impulse — система сбора измерений на Raspberry Pi. Веб-интерфейс управляет записью данных ZET230, UART и двух камер, показывает их состояние и позволяет скачать результаты.
+[![Tests](https://github.com/Shqet/Impulse/actions/workflows/tests.yml/badge.svg?branch=master)](https://github.com/Shqet/Impulse/actions/workflows/tests.yml)
+[![Python 3.10+](https://img.shields.io/badge/Python-3.10%2B-3776AB)](requirements.txt)
+[![Latest release](https://img.shields.io/github/v/release/Shqet/Impulse)](https://github.com/Shqet/Impulse/releases/latest)
 
-## Установка на Raspberry Pi
+**Impulse turns a Raspberry Pi into a browser-controlled recording station.** One operator can capture electrical measurements from a ZET230, raw UART telemetry and H.264 video from two cameras in one session. Each file carries a shared session ID so the operator can match the recordings later.
 
-Требуется Python 3.10 или новее. Аппаратные зависимости устанавливаются средствами операционной системы, соответствующими установленному драйверу камер и GPIO. Нужны Picamera2 (с libcamera), OpenCV и Python-модуль gpiod с интерфейсом libgpiod 1.x (`Chip.get_line`). Программный PWM использует этот же GPIO-интерфейс.
+[Architecture and data flow](ARCHITECTURE.md) · [AI-assisted development](AI_WORKFLOW.md) · [Русское руководство](README.ru.md)
 
-Из каталога проекта создайте виртуальное окружение с доступом к системным аппаратным пакетам:
+## Operator walkthrough
+
+The console supports manual and ten-second recordings. During startup, the operator can cancel the connection. While recording, the console shows each camera and the status of the instrument and serial port. Once the writers finish, the operator can download individual files or a ZIP archive.
+
+[![Russian-language operator console cycling through startup, recording, shutdown and idle with two test patterns](docs/session.gif)](docs/console.png)
+
+*Browser capture with simulated devices and camera test patterns. Click the animation for a still image. The project owner also confirmed operation on the physical setup.*
+
+<details>
+<summary>View the results browser with sample files</summary>
+
+![Download page with a DAT file, a UART binary and two camera recordings](docs/results.png)
+
+</details>
+
+## Engineering challenges and solutions
+
+I built the original recording system in 2024. In 2026 I used Codex to audit and modernize it, then checked the result on the equipment. The [engineering workflow](AI_WORKFLOW.md) traces the work from parallel code reviews to regression tests and hardware acceptance.
+
+| Failure mode | Implementation and evidence |
+| --- | --- |
+| A single 1,024-byte ADC block could arrive in two 512-byte reads and disappear from the recording. | The [ADC reader](ADC_channel.py) accumulates fragments and writes complete blocks. [Protocol tests](tests/test_protocol.py) cover fragmentation, partial EOF and device replies. |
+| A second browser could start a competing recording, or an old timer could stop a new session. | One [controller](recording_controller.py) owns the devices and the timer. [Lifecycle tests](tests/test_controller.py) exercise cancellation, overlap, rollback and retry. |
+| A disk error during the final UART flush could leave the operator seeing a successful stop. | The controller checks device errors after the writers finish. [The regression test](tests/test_controller.py) injects the error during shutdown. |
+| Long camera recordings could exceed the ZIP member size limit. | The [archive endpoint](server.py) streams files with ZIP64 enabled. [Web tests](tests/test_web.py) lower the size threshold to exercise this path quickly. |
+
+## Run the tests without hardware
+
+Use Python 3.10 or later. GitHub Actions runs the suite on Ubuntu and Windows with Python 3.10 and 3.12.
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+```
+
+On Windows, activate the environment with `.\.venv\Scripts\Activate.ps1`. The [integration test](tests/test_integration.py) logs in, starts and stops a session over Socket.IO, checks recorded bytes and downloads the DAT file. It substitutes the physical interfaces so the Python adapters run on a development machine.
+
+## Deploy on Raspberry Pi
+
+Install the OS packages for Picamera2, libcamera, OpenCV and the libgpiod 1.x Python bindings (`Chip.get_line`). The process needs access to GPIO, UART, the cameras and the ZET230 network. The ZET230 and UART are required for recording. Cameras are optional.
 
 ```bash
 python3 -m venv --system-site-packages .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-```
-
-Для запуска оператору нужен пароль. Создайте хеш и ключ сессии в текущей оболочке:
-
-```bash
-export IMPULSE_PASSWORD_HASH="$(python -c 'from getpass import getpass; from werkzeug.security import generate_password_hash; print(generate_password_hash(getpass("Пароль оператора: ")))')"
+export IMPULSE_PASSWORD_HASH="$(python -c 'from getpass import getpass; from werkzeug.security import generate_password_hash; print(generate_password_hash(getpass("Operator password: ")))')"
 export IMPULSE_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
 python server.py
 ```
 
-Сервер слушает порт 8080. Откройте адрес Raspberry Pi в браузере и введите пароль оператора. Для передачи пароля и записей через сеть рекомендуется HTTPS с обратным прокси. HTTP подходит для контролируемой локальной сети; доступ с внешних сетей необходимо ограничить. Секреты задаются окружением процесса и не должны попадать в Git. Для перезагрузки с веб-интерфейса у пользователя процесса должно быть соответствующее право на системную команду `sudo reboot`.
+Open `http://<pi-address>:8080` on the controlled local network. The commands above set credentials for the current shell. For HTTPS behind a reverse proxy, set `IMPULSE_SECURE_COOKIE=1`. Run a single server process to keep hardware ownership in one controller.
 
-## Настройки
-
-Все исходные параметры оборудования сохранены по умолчанию. При необходимости их можно переопределить переменными окружения перед запуском.
-
-| Переменная | Значение по умолчанию |
+| Setting | Default |
 | --- | --- |
-| `IMPULSE_ZET_HOST` | `10.43.0.181` |
-| `IMPULSE_COMMAND_PORT` | `1808` |
-| `IMPULSE_ADC_PORT` | `1809` |
-| `IMPULSE_CAP_PORT` | `1810` |
-| `IMPULSE_UART_PORT` | `/dev/ttyAMA2` |
-| `IMPULSE_UART_BAUDRATE` | `1000000` |
-| `IMPULSE_GPIO_CHIP` | `gpiochip4` |
-| `IMPULSE_POWER_LINE`, `IMPULSE_MODE_LINE`, `IMPULSE_PWM_LINE` | `4`, `17`, `12` |
-| `IMPULSE_CAMERA_IMP`, `IMPULSE_CAMERA_FLY` | `0`, `1` |
-| `IMPULSE_CAMERA_WIDTH`, `IMPULSE_CAMERA_HEIGHT` | `800`, `600` |
-| `IMPULSE_CAMERA_FPS` | `60` |
-| `IMPULSE_RESULTS_DIR` | `results/` в каталоге проекта |
-| `IMPULSE_HOST`, `IMPULSE_PORT` | `0.0.0.0`, `8080` |
-| `IMPULSE_PASSWORD_HASH`, `IMPULSE_SECRET_KEY` | Обязательные значения |
-| `IMPULSE_SECURE_COOKIE` | `0` (установить `1` при доступе через HTTPS) |
+| ZET230 host and command / ADC / CAP ports | `10.43.0.181` · `1808` / `1809` / `1810` |
+| UART | `/dev/ttyAMA2` at 1,000,000 baud |
+| GPIO chip and power / mode / PWM lines | `gpiochip4` · `4` / `17` / `12` |
+| Camera indices and requested capture settings | `0`, `1` · 800 × 600 at 60 fps |
+| Output directory | `results/` beside the application |
 
-## Записи
-
-- ZET230 создаёт DAT-файл с 512-байтным заголовком и полными блоками АЦП по 1024 байта. Формат и порядок байтов совместимы с историческими записями проекта.
-- UART сохраняет исходный двоичный поток в `.bin`, камеры сохраняют видео в `.h264`.
-- Имена файлов включают идентификатор сессии и время записи. Для сохранения целостности результатов удаление и создание архивов доступны после завершения записи.
-- При отказе оборудования контроллер завершает остальных участников сессии и сообщает об ошибке. Отсутствующие камеры допускаются, ZET230 и UART необходимы для записи.
-
-Унаследованная утилита `python test.py исходный.DAT обработанный.DAT` сохраняет заголовок и полезную часть блоков АЦП без вспомогательных 64 байт. Выходной файл должен иметь новое имя, чтобы не перезаписать ранее обработанные данные.
-
-## Проверки на Windows
-
-Аппаратные тесты используют подмены TCP-сокетов, UART, GPIO и камер, поэтому реальное устройство для запуска тестов не требуется.
-
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-.\.venv\Scripts\python.exe -m pytest -q
-```
-
-## Проверки на стенде
-
-После локальных тестов необходимо подтвердить на Raspberry Pi с подключённым оборудованием:
-
-1. Успешное подключение всех каналов ZET230 и подтверждение команд прошивкой устройства.
-2. Совместимость DAT-файла с программами обработки существующих измерений.
-3. Запуск и остановку записи, в том числе режим десятисекундной записи, без потерь данных и зависаний.
-4. Поведение при отключении устройств и последующем восстановлении связи.
-5. Запись и просмотр обеих камер, доступность файлов только после завершения записи.
-6. Авторизацию, скачивание результатов и корректное завершение серверного процесса.
-
-В частности, на стенде следует подтвердить размер приветственного сообщения каждого TCP-канала (1024 байта), ответы ZET230 на установку параметров и историческое завершение потока АЦП после 11 последовательных нулевых блоков. На Windows эти условия проверяются с подменами устройства.
+See [runtime settings](global_variables.py) for environment variables and [architecture](ARCHITECTURE.md) for the binary layout and timing constraints. When changing hardware or firmware, check command replies, DAT compatibility, both camera streams and recovery after a disconnect.
